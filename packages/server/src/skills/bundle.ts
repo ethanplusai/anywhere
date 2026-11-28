@@ -158,3 +158,29 @@ export function checkBundle(name: string, files: SkillFileInput[]): Bundle {
   const rest = checked.filter((f) => f !== skillMd).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { name, frontmatter, files: [skillMd, ...rest], size, containsCode };
 }
+
+/**
+ * A stored skill as it is served: sizes, digests and types computed from its bytes, without the
+ * checks a new version must pass. A skill saved under older rules keeps working, and can still be
+ * read, exported and deleted, if the checks are tightened later.
+ */
+export function storedBundle(name: string, files: SkillFileInput[]): Bundle {
+  let size = 0;
+  let containsCode = false;
+  const built: BundleFile[] = files.map((f) => {
+    const bytes = Buffer.from(f.content, "utf8");
+    const ext = f.path.includes(".") ? f.path.split(".").pop()!.toLowerCase() : "";
+    if (CODE.has(ext)) containsCode = true;
+    size += bytes.length;
+    return { path: f.path, content: f.content, size: bytes.length, sha256: sha256Hex(bytes), mimeType: MIME[ext] ?? "text/plain" };
+  });
+  const skillMd = built.find((f) => f.path === "SKILL.md");
+  let frontmatter: Record<string, string>;
+  try {
+    frontmatter = skillMd ? parseSkillFrontmatter(skillMd.content) : {};
+  } catch {
+    frontmatter = {};
+  }
+  const rest = built.filter((f) => f !== skillMd).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { name, frontmatter: { ...frontmatter, name }, files: skillMd ? [skillMd, ...rest] : rest, size, containsCode };
+}

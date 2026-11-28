@@ -213,7 +213,7 @@ describe("reviewing what an agent proposed", () => {
 
   it("will not publish a proposal made before the person's latest edit", async () => {
     await create(SKILL("Mine."));
-    await t.skills.propose(t.user.id, "deploy", proposal("Proposed."), "app:Claude"); // 2, base 1
+    await t.skills.propose(t.user.id, "deploy", proposal("Proposed."), "app:Claude", 1); // 2, base 1
     const token = csrfFrom((await get("/skills/deploy/review")).text);
     await t.skills.save(t.user.id, "deploy", proposal("Edited."), { baseVersion: 2, actor: "web" }); // 3
     const res = await post("/skills/deploy/review", { _csrf: token, version: "2", action: "publish" });

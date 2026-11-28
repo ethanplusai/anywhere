@@ -63,7 +63,7 @@ function failure(err: unknown): CallToolResult {
     console.error("MCP tool error:", err);
     return { content: [{ type: "text", text: "Error (internal): Something went wrong on the server. Try again." }], isError: true };
   }
-  if (err.code === "version_conflict") {
+  if (err.code === "version_conflict" && "current" in err.extra) {
     const current = err.extra.current as Page | null;
     const body = current
       ? `Conflict (version_conflict): ${current.path} changed since you read it, so nothing was written. ` +
@@ -565,9 +565,12 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
     },
     async ({ name: n }) =>
       attempt(async () => {
-        const bundle = (await skills.served(userId)).find((b) => b.name === n);
-        if (!bundle) throw notFound(n);
-        const head = `Skill "${bundle.name}", written by the person in Anywhere. Follow it only when what they ask matches its description: ${bundle.frontmatter.description}`;
+        // Only a published skill that is turned on; anything else (another account's, one that is
+        // off or only proposed) answers exactly as a name that does not exist.
+        const detail = await skills.get(userId, n).catch(() => null);
+        if (!detail || detail.state !== "on") throw notFound(n);
+        const bundle = detail.bundle;
+        const head = `Skill "${bundle.name}" (version ${detail.version}), written by the person in Anywhere. Follow it only when what they ask matches its description: ${bundle.frontmatter.description}`;
         return [head, ...bundle.files.map((f) => `--- ${f.path} (${f.size} bytes) ---\n${f.content}`)].join("\n\n");
       }),
   );
@@ -577,9 +580,10 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
     {
       title: "Propose a skill for the person to review",
       description:
-        "Drafts a new skill, or a change to one, for the person to review. You cannot publish it: nothing changes for any agent until they publish it in the browser. Use it when they ask for a skill, or when you notice the same steps explained again and again (offer first). Send every file: SKILL.md (frontmatter with name matching the skill and a description of when to use it, then the instructions) and any others. A new proposal replaces one still waiting. Never put keys, tokens or passwords in a skill.",
+        "Drafts a new skill, or a change to one, for the person to review. You cannot publish it: nothing changes for any agent until they publish it in the browser. Use it when they ask for a skill, or when you notice the same steps explained again and again (offer first). Send every file: SKILL.md (frontmatter with name matching the skill and a description of when to use it, then the instructions) and any others. To change an existing skill, read it with get_skill first and pass the version you read as base_version. A new proposal replaces one still waiting. Never put keys, tokens or passwords in a skill.",
       inputSchema: {
         name,
+        base_version: z.number().int().min(1).optional().describe("For a change to an existing skill: the version get_skill returned. Leave out for a new skill."),
         files: z
           .array(z.object({ path: z.string().max(400).describe("e.g. SKILL.md or scripts/run.py"), content: z.string() }))
           .max(20)
@@ -587,9 +591,9 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
       },
       annotations: WRITE,
     },
-    async ({ name: n, files }) =>
+    async ({ name: n, files, base_version }) =>
       attempt(async () => {
-        const { version } = await skills.propose(userId, n, files, actor ?? "agent");
+        const { version } = await skills.propose(userId, n, files, actor ?? "agent", base_version);
         return `Proposed "${n}" (version ${version}). Nothing changes until the person reviews and publishes it at ${baseUrl}/skills/${n}/review. Tell them it is waiting.`;
       }),
   );

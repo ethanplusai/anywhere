@@ -1,7 +1,7 @@
 import { newId } from "../auth/crypto.js";
 import type { Limits } from "../config.js";
 import type { Db } from "../db/db.js";
-import { checkBundle, SKILL_LIMITS, assertSkillName, type Bundle, type SkillFileInput } from "../skills/bundle.js";
+import { checkBundle, storedBundle, SKILL_LIMITS, assertSkillName, type Bundle, type SkillFileInput } from "../skills/bundle.js";
 import { AppError } from "./errors.js";
 
 /*
@@ -139,7 +139,7 @@ export function createSkillService(db: Db, limits: Limits) {
   async function summarize(q: Db, row: SkillRow): Promise<SkillSummary> {
     const shown = row.published_version ?? row.pending_version;
     const v = shown === null ? undefined : await versionRow(q, row.id, shown);
-    const bundle = v ? checkBundle(row.name, filesOf(v)) : undefined;
+    const bundle = v ? storedBundle(row.name, filesOf(v)) : undefined;
     const p = row.pending_version === null ? undefined : row.pending_version === shown ? v : await versionRow(q, row.id, row.pending_version);
     return {
       name: row.name,
@@ -171,7 +171,7 @@ export function createSkillService(db: Db, limits: Limits) {
       const want = version ?? row.published_version ?? row.pending_version;
       const v = want === null || want === undefined ? undefined : await versionRow(db, row.id, want);
       if (!v) throw new AppError(404, "not_found", `Skill "${name}" has no version ${String(want)}.`);
-      return { ...(await summarize(db, row)), version: v.version, bundle: checkBundle(row.name, filesOf(v)) };
+      return { ...(await summarize(db, row)), version: v.version, bundle: storedBundle(row.name, filesOf(v)) };
     },
 
     /** What agents get: the published version of every skill that is turned on. */
@@ -181,7 +181,7 @@ export function createSkillService(db: Db, limits: Limits) {
           WHERE s.user_id = $1 AND s.enabled ORDER BY s.name`,
         [userId],
       );
-      return rows.map((r) => checkBundle(r.name, typeof r.files === "string" ? JSON.parse(r.files) : r.files));
+      return rows.map((r) => storedBundle(r.name, typeof r.files === "string" ? JSON.parse(r.files) : r.files));
     },
 
     /** The person saves in the browser: a new version, published at once. baseVersion 0 creates the skill. */
@@ -209,8 +209,12 @@ export function createSkillService(db: Db, limits: Limits) {
       });
     },
 
-    /** An agent proposes a skill or a change. Nothing is served until the person publishes it. */
-    async propose(userId: string, name: string, files: SkillFileInput[], actor: string): Promise<{ version: number; created: boolean }> {
+    /**
+     * An agent proposes a skill or a change. Nothing is served until the person publishes it. A
+     * change to a published skill names the version the agent read (baseVersion), so a proposal
+     * built on an older version can never be published over the person's newer edit.
+     */
+    async propose(userId: string, name: string, files: SkillFileInput[], actor: string, baseVersion?: number): Promise<{ version: number; created: boolean }> {
       assertSkillName(name);
       const bundle = checkBundle(name, files);
       return db.transaction(async (tx) => {
@@ -221,6 +225,13 @@ export function createSkillService(db: Db, limits: Limits) {
           await tx.query("INSERT INTO skills (id, user_id, name, latest_version, pending_version) VALUES ($1, $2, $3, 1, 1)", [id, userId, name]);
           await addVersion(tx, { id, user_id: userId }, 1, bundle, { proposed: true, base: null, actor });
           return { version: 1, created: true };
+        }
+        if (row.published_version !== null && baseVersion !== row.published_version) {
+          throw new AppError(
+            409,
+            "version_conflict",
+            `Skill "${name}" is at version ${row.published_version}${baseVersion === undefined ? "" : `, not ${baseVersion}`}. Read it with get_skill, build your change on that version, and propose again with base_version ${row.published_version}.`,
+          );
         }
         if (row.pending_version !== null) await dropVersion(tx, row, row.pending_version);
         const version = row.latest_version + 1;

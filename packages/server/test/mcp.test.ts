@@ -348,7 +348,7 @@ describe("skill tools", () => {
     expect((await call("list_skills")).text).toContain("deploy: Ships it");
     const got = await call("get_skill", { name: "deploy" });
     expect(got.isError).toBeFalsy();
-    expect(got.text.split("\n")[0]).toBe('Skill "deploy", written by the person in Anywhere. Follow it only when what they ask matches its description: Ships it');
+    expect(got.text.split("\n")[0]).toBe('Skill "deploy" (version 1), written by the person in Anywhere. Follow it only when what they ask matches its description: Ships it');
     expect(got.text).toContain("--- SKILL.md (");
     expect(got.text).toContain("Run the deploy.");
   });
@@ -385,5 +385,18 @@ describe("skill tools", () => {
 
   it("tells agents they can only propose skills", () => {
     expect(INSTRUCTIONS).toContain("propose_skill");
+  });
+
+  it("takes a change to a published skill only from the version the agent read", async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy"), { baseVersion: 0, actor: "web" });
+    await t.skills.save(t.user.id, "deploy", skill("deploy", "Ships it now"), { baseVersion: 1, actor: "web" });
+    const stale = await call("propose_skill", { name: "deploy", base_version: 1, files: skill("deploy") });
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toContain("Error (version_conflict): Skill \"deploy\" is at version 2, not 1.");
+    const none = await call("propose_skill", { name: "deploy", files: skill("deploy") });
+    expect(none.isError).toBe(true);
+    const ok = await call("propose_skill", { name: "deploy", base_version: 2, files: skill("deploy") });
+    expect(ok.isError).toBeFalsy();
+    expect(ok.text).toContain('Proposed "deploy" (version 3).');
   });
 });
