@@ -21,7 +21,12 @@ anywr link acme-rebrand              # create .anywhere/, ignore it in git, and 
 anywr pull                           # fetch what other agents changed
 anywr push                           # send your edits
 anywr status                         # what changed on each side
+anywr sync --setup                   # once per computer: keep your skills and main agent file in step
+anywr sync                           # any time: skills, main agent file, and this folder's pages
+anywr skills remove <name>           # delete a skill from Anywhere and from this computer
 ```
+
+`anywr sync` keeps your skills in each agent's own skills folder (`~/.claude/skills`, `~/.agents/skills`) and your main agent file in `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, all in step with the copy in Anywhere. A change on either side reaches the other. When both sides changed, Anywhere's copy is written to `~/.config/anywr/conflicts/` and yours is left alone; anything sync removes goes to `~/.config/anywr/backup/` first. `anywr sync --quiet` is the start-up step setup adds to Claude Code: it prints only what needs attention, gives up after 5 seconds and never fails.
 
 If a page changed on both sides, your copy stays and the server's copy is written next to it as `<page>.remote.md`. Merge the two, delete the `.remote.md` file and push again.
 

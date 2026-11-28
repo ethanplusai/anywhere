@@ -106,6 +106,7 @@ function shell(project: Project, pages: PageRow[], current: string | null, conte
         </ul>
       </nav>
       <div class="side-actions">
+        <a href="/projects/${project.slug}/skills">${icon("page")} Skills for this project</a>
         <a href="/projects/${project.slug}/export.zip">${icon("download")} Download as zip</a>
         <a class="danger-link" href="/projects/${project.slug}/delete">${icon("trash")} Delete project</a>
       </div>

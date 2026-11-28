@@ -2,7 +2,7 @@ import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
 import type { Deps } from "../deps.js";
 import { AppError } from "../service/errors.js";
-import type { SkillDetail, SkillState, SkillSummary } from "../service/skills.js";
+import type { SkillDetail, SkillMode, SkillState, SkillSummary } from "../service/skills.js";
 import { checkBundle, type SkillFileInput } from "../skills/bundle.js";
 import { requireRecent } from "./account.js";
 import { notify } from "./notify.js";
@@ -28,7 +28,23 @@ const FLASHES: Record<string, Flash> = {
   off: { kind: "ok", text: "Turned off. Agents no longer get this skill." },
   on: { kind: "ok", text: "Turned on. Agents get this skill again." },
   dismissed: { kind: "ok", text: "Dismissed. Nothing changed for your agents." },
+  always: { kind: "ok", text: "Always on. Every agent gets this skill, and anywr sync puts it in each agent's skills folder." },
+  library: { kind: "ok", text: "In your library. Agents load it where a project names one of its tags, or when you ask for it." },
+  tags: { kind: "ok", text: "Tags saved." },
+  saved: { kind: "ok", text: "Saved." },
 };
+
+/** Tags typed into a form: comma or space separated. */
+function tagsFromForm(v: unknown): string[] {
+  return str(v)
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+function modeTag(mode: SkillMode): Html {
+  return html`<span class="tag">${mode === "always" ? "Always" : "Library"}</span>`;
+}
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
@@ -79,15 +95,20 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
     const gate = h.requireUser(c);
     if (gate) return gate;
     const list = await skills.list(c.get("user")!.id);
-    const rows = list.map(
-      (s: SkillSummary) => html`<li class="card row-card">
+    const card = (s: SkillSummary) => html`<li class="card row-card">
         <div>
           <a href="/skills/${s.name}"><strong class="mono">${s.name}</strong></a>
           <p class="muted">${s.description}</p>
-          <p class="small muted">${stateTag(s.state)} ${codeTag(s.containsCode)} ${s.pending ? html`<a href="/skills/${s.name}/review">${who(s.pending.actor)} proposed a change</a>` : ""} · ${ago(s.updatedAt)}</p>
+          <p class="small muted">${modeTag(s.mode)} ${stateTag(s.state)} ${codeTag(s.containsCode)} ${s.pending ? html`<a href="/skills/${s.name}/review">${who(s.pending.actor)} proposed a change</a>` : ""} · ${ago(s.updatedAt)}</p>
         </div>
-      </li>`,
-    );
+      </li>`;
+    // A skill with several tags shows under each of them; untagged skills come last.
+    const tags = [...new Set(list.flatMap((s) => s.tags))].sort();
+    const groups: [string, SkillSummary[]][] = tags.map((t) => [t, list.filter((s) => s.tags.includes(t))]);
+    const untagged = list.filter((s) => !s.tags.length);
+    if (tags.length && untagged.length) groups.push(["No tag", untagged]);
+    const ul = (items: SkillSummary[]) => html`<ul class="stack" style="list-style:none;padding:0;display:grid;gap:0.75rem">${items.map(card)}</ul>`;
+    const rows = tags.length ? groups.map(([t, items]) => html`<section style="margin-block-end:1.5rem"><h2 class="small muted">${t}</h2>${ul(items)}</section>`) : ul(list);
     return h.view(
       c,
       "Skills",
@@ -97,7 +118,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
           <div class="actions"><a class="btn" href="/skills/new">${icon("plus")} New skill</a></div>
         </div>
         ${list.length
-          ? html`<ul class="stack" style="list-style:none;padding:0;display:grid;gap:0.75rem">${rows}</ul>`
+          ? rows
           : html`<div class="card"><p>No skills yet. A skill is a set of instructions every agent you connect can use, such as how you deploy or how you write a release note.</p></div>`}
       </div>`,
     );
@@ -176,13 +197,14 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
           <div>
             <h1>${name}</h1>
             <p>${detail.description}</p>
-            <p class="small muted">${stateTag(detail.state)} ${codeTag(detail.containsCode)} Version ${detail.version} · ${ago(detail.updatedAt)}</p>
+            <p class="small muted">${modeTag(detail.mode)} ${stateTag(detail.state)} ${codeTag(detail.containsCode)} Version ${detail.version} · ${ago(detail.updatedAt)}</p>
           </div>
           <div class="actions">
             ${detail.state === "proposed" ? "" : html`<a class="btn btn-sm" href="/skills/${name}/edit">${icon("edit")} Edit</a>`}
             <a class="btn btn-sm btn-quiet" href="/skills/${name}/versions">${icon("history")} Versions</a>
           </div>
         </div>
+        ${detail.state === "proposed" ? "" : organiseCard(c, detail)}
         <div class="card">${filesView(detail)}</div>
         ${detail.state === "proposed"
           ? ""
@@ -257,6 +279,107 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
     }
     await published(c, name);
     return c.redirect(`/skills/${name}?done=published`, 302);
+  });
+
+  // ---------- Always or Library, and tags ----------
+
+  function organiseCard(c: C, d: SkillDetail, error?: string, typed?: string) {
+    const other: SkillMode = d.mode === "always" ? "library" : "always";
+    return html`<div class="card" style="margin-block-end:1rem">
+      ${flash(error ? { kind: "error", text: error } : null)}
+      <p>${d.mode === "always"
+        ? "Always: every agent gets this skill, in every chat and in each agent's skills folder."
+        : "Library: agents load it where a project names one of its tags, or when you ask for it."}</p>
+      <form method="post" action="/skills/${d.name}/mode" class="form-actions">${h.csrfField(c)}<input type="hidden" name="mode" value="${other}" /><button type="submit" class="secondary btn-sm">${other === "library" ? "Move to library" : "Make it always on"}</button></form>
+      <form method="post" action="/skills/${d.name}/tags" style="margin-block-start:1rem">
+        ${h.csrfField(c)}
+        <div class="field">
+          <label for="tags">Tags</label>
+          <input id="tags" type="text" name="tags" value="${typed ?? d.tags.join(", ")}" placeholder="web-design, acme" autocomplete="off" />
+          <p class="hint">Lowercase words with dashes, separated by commas. A project that names one of these tags gets this skill when it is in your library.</p>
+        </div>
+        <div class="form-actions"><button type="submit" class="secondary btn-sm">Save tags</button></div>
+      </form>
+    </div>`;
+  }
+
+  app.post("/skills/:name/mode", async (c) => {
+    const gate = h.requireUser(c);
+    if (gate) return gate;
+    const name = c.req.param("name");
+    const form = await c.req.parseBody();
+    if (!csrfOk(c, form._csrf)) return c.redirect(`/skills/${name}`, 302);
+    const mode = str(form.mode) === "library" ? "library" : "always";
+    await skills.setMode(c.get("user")!.id, name, mode);
+    return c.redirect(`/skills/${name}?done=${mode}`, 302);
+  });
+
+  app.post("/skills/:name/tags", async (c) => {
+    const gate = h.requireUser(c);
+    if (gate) return gate;
+    const name = c.req.param("name");
+    const form = await c.req.parseBody();
+    if (!csrfOk(c, form._csrf)) return c.redirect(`/skills/${name}`, 302);
+    const userId = c.get("user")!.id;
+    try {
+      await skills.setTags(userId, name, tagsFromForm(form.tags));
+    } catch (err) {
+      if (err instanceof AppError && err.status === 422) {
+        const detail = await skills.get(userId, name);
+        return h.view(c, name, html`<div class="settings-body"><div class="crumbs"><a href="/skills">Skills</a> / <a href="/skills/${name}" class="mono">${name}</a> /</div>${organiseCard(c, detail, err.message, str(form.tags))}</div>`, 422);
+      }
+      throw err;
+    }
+    return c.redirect(`/skills/${name}?done=tags`, 302);
+  });
+
+  // ---------- a project's skill tags ----------
+
+  async function projectSkillsPage(c: C, slug: string, opts: { error?: string; typed?: string } = {}, status: Status = 200) {
+    const userId = c.get("user")!.id;
+    const { project } = await deps.service.getProject(userId, slug);
+    const found = project.skillTags.length ? await skills.served(userId, { mode: "library", tags: project.skillTags }) : [];
+    const done = FLASHES[c.req.query("done") ?? ""];
+    return h.view(
+      c,
+      `Skills · ${project.name}`,
+      html`<div class="settings-body">
+        <div class="crumbs"><a href="/projects/${slug}">${project.name}</a> /</div>
+        ${flash(opts.error ? { kind: "error", text: opts.error } : done)}
+        <div class="head"><div><h1>Skills for this project</h1><p>Name the tags this project uses. Library skills with any of them load when an agent opens the project, and anywr sync puts them in the project's folder.</p></div></div>
+        <form method="post" action="/projects/${slug}/skills" class="card">
+          ${h.csrfField(c)}
+          <div class="field">
+            <label for="tags">Skill tags</label>
+            <input id="tags" type="text" name="tags" value="${opts.typed ?? project.skillTags.join(", ")}" placeholder="web-design" autocomplete="off" />
+          </div>
+          <div class="form-actions"><button type="submit">Save</button></div>
+        </form>
+        <div class="card" style="margin-block-start:1rem">
+          ${found.length
+            ? html`<ul>${found.map((b) => html`<li><a href="/skills/${b.name}" class="mono">${b.name}</a> <span class="muted">${b.frontmatter.description}</span></li>`)}</ul>`
+            : html`<p class="muted">No library skills have these tags yet. Move a skill to your library and give it one of them on <a href="/skills">Skills</a>.</p>`}
+        </div>
+      </div>`,
+      status,
+    );
+  }
+
+  app.get("/projects/:slug/skills", async (c) => h.requireUser(c) ?? projectSkillsPage(c, c.req.param("slug")));
+
+  app.post("/projects/:slug/skills", async (c) => {
+    const gate = h.requireUser(c);
+    if (gate) return gate;
+    const slug = c.req.param("slug");
+    const form = await c.req.parseBody();
+    if (!csrfOk(c, form._csrf)) return projectSkillsPage(c, slug, { error: "This form expired. Try again.", typed: str(form.tags) }, 403);
+    try {
+      await deps.service.updateProject(c.get("user")!.id, slug, { skillTags: tagsFromForm(form.tags) });
+    } catch (err) {
+      if (err instanceof AppError && err.status === 422) return projectSkillsPage(c, slug, { error: err.message, typed: str(form.tags) }, 422);
+      throw err;
+    }
+    return c.redirect(`/projects/${slug}/skills?done=saved`, 302);
   });
 
   // ---------- on, off ----------

@@ -366,6 +366,20 @@ describe("token endpoint", () => {
     expect(res.res.status).toBe(200);
   });
 
+  it("accepts the MCP address with ?skills=files as the resource", async () => {
+    const redirect = "https://only.example/cb";
+    const { body: client } = await register({ redirect_uris: [redirect], token_endpoint_auth_method: "none" });
+    const { verifier, challenge } = pkce();
+    const flagged = `${BASE}/mcp?skills=files`;
+    const { location } = await consent(
+      authorizeUrl({ client_id: client.client_id, code_challenge: challenge, code_challenge_method: "S256", resource: flagged }),
+    );
+    expect(location.origin + location.pathname).toBe(redirect);
+    const res = await token({ grant_type: "authorization_code", code: location.searchParams.get("code")!, client_id: client.client_id, code_verifier: verifier, resource: flagged });
+    expect(res.res.status).toBe(200);
+    expect(await mcpStatus(t, res.body.access_token)).toBe(200);
+  });
+
   it("accepts only form-encoded bodies", async () => {
     const res = await t.fetch("/oauth/token", {
       method: "POST",

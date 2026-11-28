@@ -17,6 +17,7 @@ type Project = {
   group: string;         // the business or group it belongs to, "" when none, at most 80 chars
   status: "active" | "paused" | "archived";
   repos: string[];       // its code repositories, each "host/owner/name" in lowercase
+  skillTags: string[];   // skill tags it uses: Library skills with any of them load where it is open
   updatedAt: string;     // ISO 8601, latest change to the project, its details or any page
 };
 
@@ -43,7 +44,7 @@ Maximum page size 256 KiB.
 | `GET /me` | | `{ user: { id, email } }` | 401 |
 | `GET /projects?repo=<remote>` | | `{ projects: Project[] }`, only those listing that repository when `repo` is given | 401, 422 |
 | `POST /projects` | `{ name, slug?, description?, group?, status?, repos? }` | `{ project: Project, pages: PageMeta[] }` (standard pages created) | 409 `slug_taken`, 422 |
-| `PATCH /projects/:slug` | any of `{ name, description, group, status, repos }` | `{ project: Project }` | 404, 422 |
+| `PATCH /projects/:slug` | any of `{ name, description, group, status, repos, skillTags }` | `{ project: Project }` | 404, 422 |
 | `GET /projects/:slug` | | `{ project: Project, pages: PageMeta[] }` | 404 |
 | `GET /projects/:slug/pages/*path` | | `{ page: Page }` | 404 |
 | `PUT /projects/:slug/pages/*path` | `{ content, baseVersion }` | `{ page: PageMeta }` | 409 `version_conflict`, 422 |
@@ -51,6 +52,28 @@ Maximum page size 256 KiB.
 | `DELETE /projects/:slug/pages/*path?baseVersion=N` | | `{ deleted: true }` | 409 `version_conflict`, 422 `standard_page` |
 | `GET /projects/:slug/export` | | `application/zip` of all pages | 404, 422 `too_large` |
 | `DELETE /projects/:slug?confirm=<slug>` | | `{ deleted: true }` | 404, 422 `invalid_body` |
+
+### Skills and the main agent file
+
+What `anywr sync` uses to keep a person's skills and main agent file (CLAUDE.md, AGENTS.md,
+GEMINI.md) in step with their agents' folders.
+
+| Method and path | Body | 200 response | Errors |
+|---|---|---|---|
+| `GET /skills` | | `{ skills: { name, mode, tags, enabled, publishedVersion, digest, files: { path, size, sha256 }[] }[] }`, published skills only | 401 |
+| `GET /skills/:name` | | `{ skill: { name, mode, tags, version, digest, files: { path, content }[] } }`, the published version | 404 |
+| `PUT /skills/:name` | `{ files: { path, content }[], baseVersion }` | `{ skill }`, saved and published | 409 `version_conflict` with `current: { version, digest }`, 422 |
+| `DELETE /skills/:name` | | `{ deleted: true }` | 404 |
+| `GET /instructions` | | `{ instructions: { version, content, sha256, updatedAt } \| null }` | 401 |
+| `PUT /instructions` | `{ content, baseVersion }` | `{ instructions: { version, sha256 } }` | 409 `version_conflict` with `current`, 422 `too_large`, `contains_secret` |
+
+- `mode` is `always` (in every agent's skills folder and every chat) or `library` (where a project
+  names one of its tags, or on request). `enabled: false` means the person turned it off.
+- `baseVersion` is the version last synced: for a skill, its published version (a proposal still
+  waiting for review does not count); 0 creates. A skill's body may be up to 6 MiB.
+- `digest` is the sha256 hex of each file, sorted by path, written as `path NUL sha256 LF` and
+  hashed again. The anywr command computes it the same way to tell what changed.
+- The main agent file is at most 128 KiB; keys, tokens and passwords are refused.
 
 ### Writing
 

@@ -9,6 +9,7 @@ import { listGrants } from "../oauth/grants.js";
 import { AppError } from "../service/errors.js";
 import { registerAccountRoutes, settingsPage } from "./account.js";
 import { registerPageRoutes } from "./pages.js";
+import { registerInstructionRoutes } from "./instructions.js";
 import { registerSkillRoutes } from "./skills.js";
 import { registerOnboarding } from "./onboarding.js";
 import { notify, placeOf } from "./notify.js";
@@ -185,6 +186,7 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
 
   registerPageRoutes(app, deps, { view, csrfField, requireUser });
   registerSkillRoutes(app, deps, { view, csrfField, requireUser });
+  registerInstructionRoutes(app, deps, { view, csrfField, requireUser });
 
   // ---------- personal access tokens ----------
 

@@ -14,7 +14,18 @@ const STANDARD: Record<string, string> = {
 const sha = (s: string) => createHash("sha256").update(Buffer.from(s, "utf8")).digest("hex");
 
 type Stored = { content: string; version: number; updatedAt: string; deleted: boolean };
-type ProjectRec = { slug: string; name: string; description: string; updatedAt: string; pages: Map<string, Stored> };
+type ProjectRec = { slug: string; name: string; description: string; updatedAt: string; pages: Map<string, Stored>; skillTags: string[] };
+export type SkillFile = { path: string; content: string };
+export type SkillRec = { version: number; mode: "always" | "library"; tags: string[]; enabled: boolean; files: SkillFile[] };
+
+/** The same digest the server computes: files sorted by path, `path NUL sha256 LF`, hashed. */
+export function digestOf(files: SkillFile[]): string {
+  const lines = [...files]
+    .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+    .map((f) => `${f.path}\0${sha(f.content)}\n`)
+    .join("");
+  return sha(lines);
+}
 
 export type LoggedRequest = { method: string; path: string; body: unknown };
 
@@ -23,6 +34,12 @@ export class FakeServer {
   email = "tester@example.com";
   projects = new Map<string, ProjectRec>();
   log: LoggedRequest[] = [];
+  skills = new Map<string, SkillRec>();
+  instructions: { version: number; content: string } | null = null;
+  /** Skills an agent proposed that were never published: not listed, 409 on create, 404 on read. */
+  proposals = new Set<string>();
+  /** Never answer: for testing a slow server. */
+  hang = false;
   /** Answer the next N requests with 429. */
   rateLimit = 0;
   retryAfter = "0";
@@ -51,7 +68,7 @@ export class FakeServer {
 
   // ---- helpers the tests use to act as "the other side" (chat, another agent) ----
   addProject(slug: string, name = slug): ProjectRec {
-    const p: ProjectRec = { slug, name, description: "", updatedAt: now(), pages: new Map() };
+    const p: ProjectRec = { slug, name, description: "", updatedAt: now(), pages: new Map(), skillTags: [] };
     for (const [path, title] of Object.entries(STANDARD)) {
       p.pages.set(path, { content: `# ${title}\n\n_guidance_\n`, version: 1, updatedAt: now(), deleted: false });
     }
@@ -77,6 +94,17 @@ export class FakeServer {
     cur.deleted = true;
     cur.version += 1; // tombstone keeps counting
     cur.content = "";
+  }
+  /** Create or change a skill as the browser would. Returns the new version. */
+  setSkill(name: string, files: SkillFile[], opts: Partial<Pick<SkillRec, "mode" | "tags" | "enabled">> = {}): number {
+    const cur = this.skills.get(name);
+    const rec: SkillRec = { version: (cur?.version ?? 0) + 1, mode: opts.mode ?? cur?.mode ?? "always", tags: opts.tags ?? cur?.tags ?? [], enabled: opts.enabled ?? cur?.enabled ?? true, files };
+    this.skills.set(name, rec);
+    return rec.version;
+  }
+  setInstructions(content: string): number {
+    this.instructions = { version: (this.instructions?.version ?? 0) + 1, content };
+    return this.instructions.version;
   }
   page(slug: string, path: string): Stored | undefined {
     const s = this.projects.get(slug)?.pages.get(path);
@@ -109,6 +137,7 @@ export class FakeServer {
     const err = (status: number, code: string, message: string, extra: object = {}) =>
       send(status, { error: { code, message }, ...extra });
 
+    if (this.hang) return; // the response never comes
     if (req.headers.authorization !== `Bearer ${this.token}`) return err(401, "unauthorized", "Bad or missing token.");
     if (this.rateLimit > 0) {
       this.rateLimit -= 1;
@@ -118,6 +147,53 @@ export class FakeServer {
     const parts = url.pathname.slice("/api/v1/".length).split("/");
 
     if (parts[0] === "me" && method === "GET") return send(200, { user: { id: "u1", email: this.email } });
+
+    if (parts[0] === "skills") {
+      const name = parts[1];
+      if (!name && method === "GET") {
+        const skills = [...this.skills].sort(([a], [b]) => (a < b ? -1 : 1)).map(([n, s]) => ({
+          name: n, mode: s.mode, tags: s.tags, enabled: s.enabled, publishedVersion: s.version, digest: digestOf(s.files),
+          files: s.files.map((f) => ({ path: f.path, size: Buffer.byteLength(f.content), sha256: sha(f.content) })),
+        }));
+        return send(200, { skills });
+      }
+      const cur = name ? this.skills.get(name) : undefined;
+      if (name && this.proposals.has(name)) {
+        if (method === "PUT") return send(409, { error: { code: "version_conflict", message: `A skill called "${name}" already exists.` }, current: { version: 0, digest: "" } });
+        return err(404, "not_found", "No such skill.");
+      }
+      if (name && method === "GET") {
+        return cur ? send(200, { skill: { name, mode: cur.mode, tags: cur.tags, version: cur.version, digest: digestOf(cur.files), files: cur.files } }) : err(404, "not_found", "No such skill.");
+      }
+      if (name && method === "PUT") {
+        const b = body as { files?: SkillFile[]; baseVersion?: number };
+        if (!Array.isArray(b?.files) || !Number.isInteger(b.baseVersion)) return err(422, "invalid_body", "files and baseVersion required");
+        if ((cur?.version ?? 0) !== b.baseVersion) {
+          return send(409, { error: { code: "version_conflict", message: "The skill changed." }, current: { version: cur?.version ?? 0, digest: cur ? digestOf(cur.files) : "" } });
+        }
+        const version = this.setSkill(name, b.files);
+        return send(200, { skill: { name, publishedVersion: version, digest: digestOf(b.files) } });
+      }
+      if (name && method === "DELETE") {
+        if (!cur) return err(404, "not_found", "No such skill.");
+        this.skills.delete(name);
+        return send(200, { deleted: true });
+      }
+    }
+    if (parts[0] === "instructions" && parts.length === 1) {
+      const ins = this.instructions;
+      if (method === "GET") return send(200, { instructions: ins ? { version: ins.version, content: ins.content, sha256: sha(ins.content), updatedAt: now() } : null });
+      if (method === "PUT") {
+        const b = body as { content?: string; baseVersion?: number };
+        if (typeof b?.content !== "string" || !Number.isInteger(b.baseVersion)) return err(422, "invalid_body", "content and baseVersion required");
+        if (b.content.includes("SECRET")) return err(422, "contains_secret", "Your main agent file looks like it contains a secret.");
+        if ((ins?.version ?? 0) !== b.baseVersion) {
+          return send(409, { error: { code: "version_conflict", message: "Changed." }, current: ins ? { version: ins.version, content: ins.content, sha256: sha(ins.content) } : null });
+        }
+        const version = this.setInstructions(b.content);
+        return send(200, { instructions: { version, sha256: sha(b.content) } });
+      }
+    }
     if (parts[0] === "projects" && parts.length === 1) {
       if (method === "GET") return send(200, { projects: [...this.projects.values()].map(projectOut) });
       if (method === "POST") {
@@ -210,4 +286,4 @@ const meta = (path: string, s: Stored) => ({
 });
 const full = (path: string, s: Stored) => ({ ...meta(path, s), content: s.content });
 const pagesOut = (p: ProjectRec) => [...p.pages].filter(([, s]) => !s.deleted).map(([path, s]) => meta(path, s));
-const projectOut = (p: ProjectRec) => ({ slug: p.slug, name: p.name, description: p.description, updatedAt: p.updatedAt });
+const projectOut = (p: ProjectRec) => ({ slug: p.slug, name: p.name, description: p.description, updatedAt: p.updatedAt, skillTags: p.skillTags });

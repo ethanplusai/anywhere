@@ -4,6 +4,7 @@ import { mcpUrl, type Deps, type Env } from "../deps.js";
 import { exportResponse } from "../export/zip.js";
 import { errorResponse, readJsonObject } from "../http.js";
 import { AppError } from "../service/errors.js";
+import { SKILL_LIMITS, type SkillFileInput } from "../skills/bundle.js";
 
 /** The page path after `/projects/:slug/pages/`, exactly as sent (no decoding, per docs/api.md). */
 function pagePath(c: Context, suffix = ""): string {
@@ -67,7 +68,7 @@ export function apiRoutes(deps: Deps): Hono<Env> {
   api.patch("/projects/:slug", async (c) => {
     const body = await readJsonObject(c);
     const details: Record<string, unknown> = {};
-    for (const key of ["name", "description", "group", "status", "repos"] as const) {
+    for (const key of ["name", "description", "group", "status", "repos", "skillTags"] as const) {
       if (body[key] !== undefined) details[key] = body[key];
     }
     return c.json({ project: await service.updateProject(c.get("userId"), c.req.param("slug"), details) });
@@ -82,6 +83,48 @@ export function apiRoutes(deps: Deps): Hono<Env> {
     }
     await service.deleteProject(c.get("userId"), slug);
     return c.json({ deleted: true });
+  });
+
+  // ---- The person's skills and main agent file, for anywr sync ----
+
+  api.get("/skills", async (c) => c.json({ skills: await deps.skills.syncList(c.get("userId")) }));
+
+  api.get("/skills/:name", async (c) => {
+    const d = await deps.skills.get(c.get("userId"), c.req.param("name"));
+    if (d.publishedVersion === null) throw new AppError(404, "not_found", `No skill "${c.req.param("name").slice(0, 80)}".`);
+    return c.json({ skill: { name: d.name, mode: d.mode, tags: d.tags, version: d.version, digest: d.digest, files: d.bundle.files.map((f) => ({ path: f.path, content: f.content })) } });
+  });
+
+  // A skill may be up to 4 MiB, more than the usual body cap; JSON escaping adds a little.
+  const SKILL_BODY_BYTES = SKILL_LIMITS.maxBundleBytes + 2 * 1024 * 1024;
+
+  api.put("/skills/:name", async (c) => {
+    const body = await readJsonObject(c, SKILL_BODY_BYTES);
+    if (!Array.isArray(body.files)) throw new AppError(422, "invalid_body", "files must be a list of { path, content }.");
+    if (typeof body.baseVersion !== "number" || !Number.isInteger(body.baseVersion) || body.baseVersion < 0) {
+      throw new AppError(422, "invalid_body", "baseVersion must be the version last synced, or 0 for a new skill.");
+    }
+    const skill = await deps.skills.saveSynced(c.get("userId"), c.req.param("name"), body.files as SkillFileInput[], { baseVersion: body.baseVersion, actor: c.get("actor") });
+    return c.json({ skill });
+  });
+
+  api.delete("/skills/:name", async (c) => {
+    await deps.skills.remove(c.get("userId"), c.req.param("name"));
+    return c.json({ deleted: true });
+  });
+
+  api.get("/instructions", async (c) => {
+    const ins = await deps.instructions.get(c.get("userId"));
+    return c.json({ instructions: ins ? { version: ins.version, content: ins.content, sha256: ins.sha256, updatedAt: ins.updatedAt } : null });
+  });
+
+  api.put("/instructions", async (c) => {
+    const body = await readJsonObject(c);
+    if (typeof body.baseVersion !== "number" || !Number.isInteger(body.baseVersion) || body.baseVersion < 0) {
+      throw new AppError(422, "invalid_body", "baseVersion must be the version last synced, or 0 for the first save.");
+    }
+    const ins = await deps.instructions.save(c.get("userId"), body.content as string, { baseVersion: body.baseVersion, actor: c.get("actor") });
+    return c.json({ instructions: { version: ins.version, sha256: ins.sha256 } });
   });
 
   api.get("/projects/:slug", async (c) => c.json(await service.getProject(c.get("userId"), c.req.param("slug"))));

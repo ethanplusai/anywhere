@@ -3,7 +3,15 @@ import { dirname, join, parse } from "node:path";
 import { CliError } from "./errors.js";
 import { isPagePath, type RecordEntry } from "./sync.js";
 
-export type LinkFile = { server: string; project: string; pages: Record<string, RecordEntry> };
+export type LinkFile = {
+  server: string;
+  project: string;
+  pages: Record<string, RecordEntry>;
+  /** The project's skills written into this folder by anywr sync, as last synced. */
+  skills?: Record<string, { version: number; digest: string; mergeBase?: number; at?: string[] }>;
+};
+
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export const DIR = ".anywhere";
 export const LINK = ".link.json";
@@ -40,7 +48,12 @@ export async function readLink(dir: string): Promise<LinkFile> {
   // page paths are kept, and nothing else is ever read, written or deleted on their say-so.
   const pages: Record<string, RecordEntry> = {};
   for (const [path, entry] of Object.entries(parsed.pages ?? {})) if (isPagePath(path)) pages[path] = entry;
-  return { server: parsed.server, project: parsed.project, pages };
+  // The same for skill names: only real skill names, each one a folder sync may later move to backup.
+  const skills: NonNullable<LinkFile["skills"]> = {};
+  for (const [name, entry] of Object.entries(parsed.skills ?? {})) {
+    if (SKILL_NAME.test(name) && entry && typeof entry.version === "number" && typeof entry.digest === "string") skills[name] = entry;
+  }
+  return { server: parsed.server, project: parsed.project, pages, ...(Object.keys(skills).length ? { skills } : {}) };
 }
 
 export async function writeLink(dir: string, link: LinkFile): Promise<void> {

@@ -20,6 +20,25 @@ All notable changes to this project are recorded here. The format follows [Keep 
   turned off, count toward your storage, are emailed to you when published, and come with
   "Download everything".
 
+- Always and Library skills, with tags. Always skills go to every agent; Library skills load where
+  a project names one of their tags (`get_project` and `resume` list them), or on request. Projects
+  gain `skillTags`, set on their "Skills for this project" page or with `update_project`. Accounts
+  hold up to 200 skills, each up to 100 files and 4 MB, with more text file types.
+- Your main agent file (CLAUDE.md, AGENTS.md, GEMINI.md), kept in Anywhere with history and edited
+  under Instructions.
+- `anywr sync` and `anywr sync --setup`: keep your skills and main agent file in step between
+  Anywhere and every coding agent's own folders, two-way, with conflicts and backups. Setup adds a
+  start-up step to Claude Code. `anywr skills remove <name>` deletes a skill everywhere.
+- HTTP API: `GET/PUT/DELETE /skills`, `GET/PUT /instructions`, and `skillTags` on projects.
+- Coding agents connected with `?skills=files` get no personal skills from the connector, since
+  they read them from disk.
+
+### Changed
+
+- The Skills extension (`skills/list`) carries Always skills only; `list_skills` and `get_skill`
+  reach Library skills too.
+- Browser forms that save a skill take skills larger than 64 KB.
+
 ### Fixed
 
 - Buttons in the in-chat panels (such as Confirm on the map of your work) post their message into the

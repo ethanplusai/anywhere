@@ -5,6 +5,7 @@ import { loadConfig, type Config } from "../src/config.js";
 import { createUser, type User } from "../src/auth/users.js";
 import { createPat } from "../src/auth/tokens.js";
 import { MemoryMailer } from "../src/mail/mailer.js";
+import { createInstructionsService, type InstructionsService } from "../src/service/instructions.js";
 import { createSkillService, type SkillService } from "../src/service/skills.js";
 
 export const BASE = "https://anywr.test";
@@ -25,6 +26,8 @@ export interface TestApp {
   mailer: MemoryMailer;
   /** The skill service, on the same database as the app. */
   skills: SkillService;
+  /** The main agent file service, on the same database as the app. */
+  instructions: InstructionsService;
   /** Calls the app in-process; relative paths are resolved against BASE. */
   fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
   /** Shorthand for an authenticated JSON request to the sync API. */
@@ -55,6 +58,7 @@ export async function makeTestApp(
     token,
     mailer,
     skills: createSkillService(db, config.limits),
+    instructions: createInstructionsService(db, config.limits),
     fetch: fetchFn,
     api: (method, path, body, tok = token) =>
       fetchFn(`/api/v1${path}`, {

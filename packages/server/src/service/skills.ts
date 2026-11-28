@@ -1,7 +1,7 @@
 import { newId } from "../auth/crypto.js";
 import type { Limits } from "../config.js";
 import type { Db } from "../db/db.js";
-import { checkBundle, storedBundle, SKILL_LIMITS, assertSkillName, type Bundle, type SkillFileInput } from "../skills/bundle.js";
+import { assertSkillName, assertTag, bundleDigest, checkBundle, MAX_TAGS, SKILL_LIMITS, storedBundle, type Bundle, type SkillFileInput } from "../skills/bundle.js";
 import { AppError } from "./errors.js";
 
 /*
@@ -12,11 +12,18 @@ import { AppError } from "./errors.js";
  */
 
 export type SkillState = "on" | "off" | "proposed";
+/** Always: in every agent's skills folder and every chat. Library: where a project names one of its tags, or on request. */
+export type SkillMode = "always" | "library";
+export const SKILL_MODES: readonly SkillMode[] = ["always", "library"];
 
 export interface SkillSummary {
   name: string;
   description: string;
   state: SkillState;
+  mode: SkillMode;
+  tags: string[];
+  /** bundleDigest of the version shown (the published one, else the proposal); "" when none. */
+  digest: string;
   publishedVersion: number | null;
   latestVersion: number;
   containsCode: boolean;
@@ -46,6 +53,8 @@ interface SkillRow {
   published_version: number | null;
   pending_version: number | null;
   enabled: boolean;
+  mode: SkillMode;
+  tags: unknown;
   updated_at: Date;
 }
 
@@ -60,11 +69,17 @@ interface VersionRow {
   created_at: Date;
 }
 
-const SKILL_COLS = "id, user_id, name, latest_version, published_version, pending_version, enabled, updated_at";
+const SKILL_COLS = "id, user_id, name, latest_version, published_version, pending_version, enabled, mode, tags, updated_at";
 const VERSION_COLS = "version, files, size, contains_code, proposed, base_version, actor, created_at";
 
 function notFound(name: string): AppError {
   return new AppError(404, "not_found", `No skill "${String(name).slice(0, 80)}".`);
+}
+
+/** jsonb arrives parsed from pg and PGlite alike; anything else is treated as no tags. */
+function tagList(v: unknown): string[] {
+  const a = typeof v === "string" ? (JSON.parse(v) as unknown) : v;
+  return Array.isArray(a) ? a.filter((t): t is string => typeof t === "string") : [];
 }
 
 function filesOf(row: VersionRow): SkillFileInput[] {
@@ -145,6 +160,9 @@ export function createSkillService(db: Db, limits: Limits) {
       name: row.name,
       description: bundle?.frontmatter.description ?? "",
       state: row.published_version === null ? "proposed" : row.enabled ? "on" : "off",
+      mode: row.mode,
+      tags: tagList(row.tags),
+      digest: v ? bundleDigest(filesOf(v)) : "",
       publishedVersion: row.published_version,
       latestVersion: row.latest_version,
       containsCode: v?.contains_code ?? false,
@@ -174,14 +192,82 @@ export function createSkillService(db: Db, limits: Limits) {
       return { ...(await summarize(db, row)), version: v.version, bundle: storedBundle(row.name, filesOf(v)) };
     },
 
-    /** What agents get: the published version of every skill that is turned on. */
-    async served(userId: string): Promise<Bundle[]> {
-      const rows = await db.query<{ name: string; files: SkillFileInput[] | string }>(
-        `SELECT s.name, v.files FROM skills s JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.published_version
+    /**
+     * What agents get: the published version of every skill that is turned on, optionally only
+     * those in one mode, and only those with any of the given tags.
+     */
+    async served(userId: string, opts: { mode?: SkillMode; tags?: string[] } = {}): Promise<(Bundle & { mode: SkillMode; tags: string[] })[]> {
+      const rows = await db.query<{ name: string; files: SkillFileInput[] | string; mode: SkillMode; tags: unknown }>(
+        `SELECT s.name, s.mode, s.tags, v.files FROM skills s JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.published_version
           WHERE s.user_id = $1 AND s.enabled ORDER BY s.name`,
         [userId],
       );
-      return rows.map((r) => storedBundle(r.name, typeof r.files === "string" ? JSON.parse(r.files) : r.files));
+      return rows
+        .map((r) => ({ ...storedBundle(r.name, typeof r.files === "string" ? JSON.parse(r.files) : r.files), mode: r.mode, tags: tagList(r.tags) }))
+        .filter((b) => (opts.mode ? b.mode === opts.mode : true) && (opts.tags ? b.tags.some((t) => opts.tags!.includes(t)) : true));
+    },
+
+    /** Every published skill with its files' sizes and digests, in one query (for anywr sync). */
+    async syncList(userId: string): Promise<{ name: string; mode: SkillMode; tags: string[]; enabled: boolean; publishedVersion: number; digest: string; files: { path: string; size: number; sha256: string }[] }[]> {
+      const rows = await db.query<{ name: string; mode: SkillMode; tags: unknown; enabled: boolean; published_version: number; files: SkillFileInput[] | string }>(
+        `SELECT s.name, s.mode, s.tags, s.enabled, s.published_version, v.files FROM skills s
+           JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.published_version
+          WHERE s.user_id = $1 ORDER BY s.name`,
+        [userId],
+      );
+      return rows.map((r) => {
+        const files = typeof r.files === "string" ? (JSON.parse(r.files) as SkillFileInput[]) : r.files;
+        const b = storedBundle(r.name, files);
+        return { name: r.name, mode: r.mode, tags: tagList(r.tags), enabled: r.enabled, publishedVersion: r.published_version, digest: bundleDigest(files), files: b.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })) };
+      });
+    },
+
+    async setMode(userId: string, name: string, mode: SkillMode): Promise<void> {
+      if (!SKILL_MODES.includes(mode)) throw new AppError(422, "invalid_body", `mode must be one of ${SKILL_MODES.join(", ")}.`);
+      const row = await mustFind(db, userId, name);
+      await db.query("UPDATE skills SET mode = $2, updated_at = now() WHERE id = $1", [row.id, mode]);
+    },
+
+    async setTags(userId: string, name: string, tags: string[]): Promise<void> {
+      if (!Array.isArray(tags)) throw new AppError(422, "invalid_body", "tags must be a list.");
+      for (const t of tags) assertTag(t);
+      const clean = [...new Set(tags)].sort();
+      if (clean.length > MAX_TAGS) throw new AppError(422, "invalid_body", `A skill can have at most ${MAX_TAGS} tags.`);
+      const row = await mustFind(db, userId, name);
+      await db.query("UPDATE skills SET tags = $2, updated_at = now() WHERE id = $1", [row.id, JSON.stringify(clean)]);
+    },
+
+    /**
+     * A change synced from the person's own disk (the anywr command): saved and published at once,
+     * like a browser save. baseVersion is the version last synced, so it is checked against the
+     * published version; a proposal still waiting for review stays waiting. 0 creates the skill.
+     */
+    async saveSynced(userId: string, name: string, files: SkillFileInput[], opts: { baseVersion: number; actor: string }): Promise<SkillSummary> {
+      assertSkillName(name);
+      const bundle = checkBundle(name, files);
+      return db.transaction(async (tx) => {
+        const row = await find(tx, userId, name, true);
+        if (!row) {
+          if (opts.baseVersion !== 0) throw notFound(name);
+          await assertRoom(tx, userId);
+          const id = newId();
+          await tx.query("INSERT INTO skills (id, user_id, name, latest_version, published_version) VALUES ($1, $2, $3, 1, 1)", [id, userId, name]);
+          await addVersion(tx, { id, user_id: userId }, 1, bundle, { proposed: false, base: null, actor: opts.actor });
+          return reread(tx, id);
+        }
+        if (row.published_version === null || opts.baseVersion !== row.published_version) {
+          const now = row.published_version ?? 0;
+          const shown = await summarize(tx, row);
+          throw new AppError(409, "version_conflict", opts.baseVersion === 0 ? `A skill called "${name}" already exists.` : `Skill "${name}" has changed: it is now at version ${now}.`, {
+            current: { version: now, digest: shown.digest },
+          });
+        }
+        const version = row.latest_version + 1;
+        await addVersion(tx, row, version, bundle, { proposed: false, base: row.published_version, actor: opts.actor });
+        await tx.query("UPDATE skills SET latest_version = $2, published_version = $2, updated_at = now() WHERE id = $1", [row.id, version]);
+        await trim(tx, row.id, userId);
+        return reread(tx, row.id);
+      });
     },
 
     /** The person saves in the browser: a new version, published at once. baseVersion 0 creates the skill. */

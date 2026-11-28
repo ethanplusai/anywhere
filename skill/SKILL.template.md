@@ -190,6 +190,15 @@ project, look it up by repository before asking: read the folder's remote with
 repository, use it. If none does, ask which project the folder belongs to, then add the repository
 to that project with `update_project` (pass its existing repos too).
 
+## Skills and the main agent file
+
+- `get_project` and `resume` may list "Skills for this project": the person's Library skills that
+  apply to it. Load one with `get_skill` when the work matches its description.
+- When the person asks to sync their skills or their main agent file, or says a skill they changed
+  isn't showing up, run `anywr sync` (in a shell). If it reports a conflict, open both copies it
+  names, merge into the person's file, delete the copy under `~/.config/anywr/conflicts/`, and run
+  it again.
+
 ## Read before you write
 
 1. Find the project: `list_projects`, or read `.anywhere/overview.md` in a linked folder.

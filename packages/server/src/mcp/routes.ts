@@ -36,6 +36,9 @@ export function mcpHandler(deps: Deps) {
   };
 
   async function handle(c: Context, userId: string, actor: string): Promise<Response> {
+    // A coding agent connected with ?skills=files has the person's Always skills on disk (anywr
+    // sync puts them there), so the connector leaves them out to keep the agent from seeing two.
+    const skillsOnDisk = new URL(c.req.url).searchParams.get("skills") === "files";
     if (Number(c.req.header("content-length") ?? 0) > MAX_MCP_BODY) {
       return c.json({ error: "too_large", error_description: "Request body too large." }, 413);
     }
@@ -59,14 +62,14 @@ export function mcpHandler(deps: Deps) {
           headers.set("mcp-protocol-version", LATEST_PROTOCOL_VERSION);
           headers.delete("mcp-session-id");
           return run(new Request(c.req.raw.url, { method: "POST", headers, body: JSON.stringify(message) }));
-        }, async () => [...SKILLS, ...(await deps.skills.served(userId)).map(personalSkill)]);
+        }, async () => [...SKILLS, ...(skillsOnDisk ? [] : (await deps.skills.served(userId, { mode: "always" })).map(personalSkill))]);
       }
       request = new Request(c.req.raw.url, { method: "POST", headers: c.req.raw.headers, body });
     }
     return run(request);
 
     async function run(req: Request): Promise<Response> {
-      const server = buildMcpServer(service, layout, userId, actor, { baseUrl: config.baseUrl, skills: deps.skills });
+      const server = buildMcpServer(service, layout, userId, actor, { baseUrl: config.baseUrl, skills: deps.skills, skillsOnDisk });
       // No sessionIdGenerator: stateless mode.
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await server.connect(transport);

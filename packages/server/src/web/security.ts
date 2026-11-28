@@ -379,6 +379,9 @@ export function registerSecurityRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers
           yield { path: `_skills/${s.name}/${f.path}`, content: f.content, version: detail.version, sha256: f.sha256, size: f.size, updatedAt: s.updatedAt };
         }
       }
+      // The main agent file goes under _instructions/, which no project slug can be either.
+      const ins = await deps.instructions.get(user.id);
+      if (ins) yield { path: "_instructions/AGENTS.md", content: ins.content, version: ins.version, sha256: ins.sha256, size: Buffer.byteLength(ins.content, "utf8"), updatedAt: ins.updatedAt };
     }
     const day = new Date().toISOString().slice(0, 10);
     return c.body(exportZipStream(`anywhere-${day}`, all()), 200, {

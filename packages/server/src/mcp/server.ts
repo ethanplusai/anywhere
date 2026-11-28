@@ -9,6 +9,7 @@ import { APP_HTML, APP_PANEL, PANEL_MIME, projectPanelData, who, type BoardPanel
 import { renderMarkdown } from "../web/render.js";
 import type { Page, Service } from "../service/projects.js";
 import type { SkillService } from "../service/skills.js";
+import { SKILL_LIMITS } from "../skills/bundle.js";
 
 export const SERVER_VERSION = "0.1.0";
 
@@ -104,7 +105,7 @@ export function buildMcpServer(
   layout: Layout,
   userId: string,
   actor: string | null = null,
-  options: { baseUrl?: string; skills?: SkillService } = {},
+  options: { baseUrl?: string; skills?: SkillService; skillsOnDisk?: boolean } = {},
 ): McpServer {
   const server = new McpServer({ name: "anywhere", version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
 
@@ -370,16 +371,30 @@ export function buildMcpServer(
         group: z.string().max(80).optional().describe("The business or group it belongs to; an empty string removes it."),
         status: z.enum(["active", "paused", "archived"]).optional(),
         repos: z.array(z.string().max(300)).max(20).optional().describe("The full list of its repositories."),
+        skill_tags: z
+          .array(z.string().max(64))
+          .max(10)
+          .optional()
+          .describe("The skill tags it uses, such as web-design: the person's Library skills with any of them load where the project is open. Replaces the whole list."),
       },
       annotations: { ...WRITE, idempotentHint: true },
     },
-    async ({ project: slug, ...details }) =>
+    async ({ project: slug, skill_tags, ...rest }) =>
       attempt(async () => {
+        const details = { ...rest, ...(skill_tags !== undefined ? { skillTags: skill_tags } : {}) };
         const given = Object.fromEntries(Object.entries(details).filter(([, v]) => v !== undefined));
         const p = await service.updateProject(userId, slug, given);
         return `Updated ${p.slug}: ${projectLine(p)}`;
       }),
   );
+
+  /** The Library skills a project's tags name, as one line for get_project and resume; null when none. */
+  async function projectSkills(tags: string[]): Promise<string | null> {
+    if (!options.skills || !tags.length) return null;
+    const found = await options.skills.served(userId, { mode: "library", tags });
+    if (!found.length) return null;
+    return `Skills for this project (load with get_skill): ${found.map((b) => `${b.name} \u2014 ${b.frontmatter.description}`).join("; ")}`;
+  }
 
   server.registerTool(
     "get_project",
@@ -401,6 +416,8 @@ export function buildMcpServer(
           asData("first line of each page", pages.map((x) => `- ${pageHeader(x)}: ${x.firstLine || "(empty)"}`).join("\n")),
         ];
         if (overview) lines.push("", `overview.md (version ${overview.version}):`, "", asData(`overview.md version ${overview.version}`, overview.content));
+        const skillsLine = await projectSkills(p.skillTags);
+        if (skillsLine) lines.push("", skillsLine);
         return lines.join("\n");
       }),
   );
@@ -423,6 +440,7 @@ export function buildMcpServer(
           asData(`briefing for ${b.project.slug}`, `${b.project.name}${b.project.description ? `. ${b.project.description}` : ""}\n\n${excerpt}`),
           "",
           guidance,
+          ...(await projectSkills(b.project.skillTags).then((l) => (l ? ["", l] : []))),
         ].join("\n");
       }),
   );
@@ -526,13 +544,13 @@ export function buildMcpServer(
       }),
   );
 
-  if (options.skills) registerSkillTools(server, options.skills, userId, actor, baseUrl ?? "");
+  if (options.skills) registerSkillTools(server, options.skills, userId, actor, baseUrl ?? "", options.skillsOnDisk ?? false);
 
   return server;
 }
 
 /** The person's own skills, for agents that do not load them through the Skills extension. Agents only propose. */
-function registerSkillTools(server: McpServer, skills: SkillService, userId: string, actor: string | null, baseUrl: string): void {
+function registerSkillTools(server: McpServer, skills: SkillService, userId: string, actor: string | null, baseUrl: string, skillsOnDisk: boolean): void {
   const name = z.string().max(64).describe("The skill's name, lowercase with dashes, e.g. deploy-prod.");
   const notFound = (n: string) => new AppError(404, "not_found", `No skill "${n.slice(0, 80)}". Use list_skills to see the skills you can use.`);
 
@@ -549,8 +567,16 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
         const served = await skills.served(userId);
         const builtIn = "- anywhere: how to use Anywhere itself (the guide tool gives the same)";
         if (!served.length) return `No skills of your own yet. The person can add them at ${baseUrl}/skills.\n${builtIn}`;
-        const lines = served.map((b) => `- ${b.name}: ${b.frontmatter.description}${b.containsCode ? " (contains code)" : ""}`);
-        return [...lines, builtIn].join("\n");
+        const line = (b: (typeof served)[number]) => {
+          const label = b.mode === "library" ? ` [library${b.tags.length ? `; tags: ${b.tags.join(", ")}` : ""}]` : "";
+          return `- ${b.name}${label}: ${b.frontmatter.description}${b.containsCode ? " (contains code)" : ""}`;
+        };
+        const always = served.filter((b) => b.mode === "always").map(line);
+        const library = served.filter((b) => b.mode === "library").map(line);
+        if (skillsOnDisk) {
+          return ["Your Always skills are on this computer in your agent's skills folder; Library skills below load with get_skill.", ...library, builtIn].join("\n");
+        }
+        return [...always, ...library, builtIn].join("\n");
       }),
   );
 
@@ -586,7 +612,7 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
         base_version: z.number().int().min(1).optional().describe("For a change to an existing skill: the version get_skill returned. Leave out for a new skill."),
         files: z
           .array(z.object({ path: z.string().max(400).describe("e.g. SKILL.md or scripts/run.py"), content: z.string() }))
-          .max(20)
+          .max(SKILL_LIMITS.maxFiles)
           .describe("Every file of the skill, SKILL.md included."),
       },
       annotations: WRITE,
