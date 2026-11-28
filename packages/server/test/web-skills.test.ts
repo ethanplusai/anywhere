@@ -179,3 +179,59 @@ describe("skills in the browser", () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe("reviewing what an agent proposed", () => {
+  const proposal = (body: string) => [{ path: "SKILL.md", content: SKILL(body) }];
+
+  it("lists a proposal-only skill as waiting, and shows who proposed what", async () => {
+    await t.skills.propose(t.user.id, "deploy", proposal("Proposed steps."), "app:Claude");
+    expect((await get("/skills")).text).toContain("Waiting for review");
+    const page = await get("/skills/deploy/review");
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("Review Claude’s proposal");
+    expect(page.text).toContain("Every agent you connect will follow this.");
+    expect(page.text).toContain("Proposed steps.");
+    expect(page.text).toContain("added");
+  });
+
+  it("publishes a proposal, and says so by email", async () => {
+    await t.skills.propose(t.user.id, "deploy", proposal("Proposed steps."), "app:Claude");
+    const token = csrfFrom((await get("/skills/deploy/review")).text);
+    const res = await post("/skills/deploy/review", { _csrf: token, version: "1", action: "publish" });
+    expect(res.location).toBe("/skills/deploy?done=published");
+    expect((await t.skills.served(t.user.id)).map((b) => b.name)).toEqual(["deploy"]);
+    expect(published()).toHaveLength(1);
+  });
+
+  it("dismissing a never-published proposal removes the skill", async () => {
+    await t.skills.propose(t.user.id, "deploy", proposal("Proposed steps."), "app:Claude");
+    const token = csrfFrom((await get("/skills/deploy/review")).text);
+    const res = await post("/skills/deploy/review", { _csrf: token, version: "1", action: "dismiss" });
+    expect(res.location).toBe("/skills");
+    expect(await t.skills.list(t.user.id)).toEqual([]);
+  });
+
+  it("will not publish a proposal made before the person's latest edit", async () => {
+    await create(SKILL("Mine."));
+    await t.skills.propose(t.user.id, "deploy", proposal("Proposed."), "app:Claude"); // 2, base 1
+    const token = csrfFrom((await get("/skills/deploy/review")).text);
+    await t.skills.save(t.user.id, "deploy", proposal("Edited."), { baseVersion: 2, actor: "web" }); // 3
+    const res = await post("/skills/deploy/review", { _csrf: token, version: "2", action: "publish" });
+    expect(res.status).toBe(409);
+    expect(res.text).toContain("This proposal was made before your latest edit, so publishing it would undo that edit.");
+    expect((await t.skills.served(t.user.id))[0]!.files[0]!.content).toContain("Edited.");
+  });
+
+  it("shows proposed content as text, never as markup", async () => {
+    await t.skills.propose(t.user.id, "deploy", proposal("<img src=x onerror=alert(1)>"), "app:Claude");
+    const page = await get("/skills/deploy/review");
+    expect(page.text).not.toContain("<img src=x onerror=alert(1)>");
+  });
+
+  it("sends the page of a skill with nothing waiting back to the skill", async () => {
+    await create();
+    const res = await get("/skills/deploy/review");
+    expect(res.status).toBe(302);
+    expect(res.location).toBe("/skills/deploy");
+  });
+});

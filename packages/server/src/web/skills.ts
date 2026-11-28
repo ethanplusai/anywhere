@@ -7,7 +7,7 @@ import { checkBundle, type SkillFileInput } from "../skills/bundle.js";
 import { requireRecent } from "./account.js";
 import { notify } from "./notify.js";
 import type { ViewHelpers } from "./pages.js";
-import { ago, flash, icon, renderMarkdown, who, type Flash, type Html } from "./render.js";
+import { actorName, ago, flash, icon, lineDiff, renderDiff, renderMarkdown, who, type Flash, type Html } from "./render.js";
 import { csrfOk, type WebEnv } from "./session.js";
 
 /*
@@ -357,5 +357,81 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
     await skills.restore(userId, name, version, WEB);
     await published(c, name);
     return c.redirect(`/skills/${name}?done=restored`, 302);
+  });
+
+  // ---------- reviewing what an agent proposed ----------
+
+  const BEHIND =
+    "This proposal was made before your latest edit, so publishing it would undo that edit. Dismiss it and ask the agent to propose again from the current version.";
+
+  async function reviewPage(c: C, name: string, error?: string, status: Status = 200) {
+    const userId = c.get("user")!.id;
+    const summary = await skills.get(userId, name);
+    if (!summary.pending) return c.redirect(`/skills/${name}`, 302);
+    const proposal = await skills.get(userId, name, summary.pending.version);
+    const current = summary.publishedVersion === null ? null : await skills.get(userId, name, summary.publishedVersion);
+    const before = new Map((current?.bundle.files ?? []).map((f) => [f.path, f.content]));
+    const after = new Map(proposal.bundle.files.map((f) => [f.path, f.content]));
+    const paths = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a < b ? -1 : a > b ? 1 : 0));
+    const changes = paths
+      .filter((p) => before.get(p) !== after.get(p))
+      .map((p) => {
+        const label = !before.has(p) ? "added" : !after.has(p) ? "removed" : "changed";
+        const ops = lineDiff(before.get(p) ?? "", after.get(p) ?? "");
+        return html`<section class="card" style="margin-block-end:0.75rem">
+          <h2 class="mono" style="font-size:0.9rem;margin-block-end:0.5rem">${p} <span class="tag">${label}</span></h2>
+          ${ops ? renderDiff(ops) : html`<p class="muted">Too long to compare here.</p>`}
+        </section>`;
+      });
+    return h.view(
+      c,
+      `Review ${name}`,
+      html`<div class="settings-body">
+        <div class="crumbs"><a href="/skills">Skills</a> / <a href="/skills/${name}">${name}</a> /</div>
+        <div class="head"><div>
+          <h1>Review ${actorName(summary.pending.actor)}’s proposal</h1>
+          <p>${summary.publishedVersion === null ? html`A new skill, <span class="mono">${name}</span>.` : html`A change to <span class="mono">${name}</span>.`} Every agent you connect will follow this.${proposal.bundle.containsCode ? " It contains code: scripts an agent may run when the skill tells it to." : ""}</p>
+        </div></div>
+        ${flash(error ? { kind: "error", text: error } : null)}
+        ${changes.length ? changes : html`<p class="muted">It is the same as the published version.</p>`}
+        <form method="post" action="/skills/${name}/review" class="form-actions">
+          ${h.csrfField(c)}
+          <input type="hidden" name="version" value="${summary.pending.version}" />
+          <button type="submit" name="action" value="publish">Publish</button>
+          <button type="submit" name="action" value="dismiss" class="secondary">Dismiss</button>
+        </form>
+      </div>`,
+      status,
+    );
+  }
+
+  app.get("/skills/:name/review", async (c) => h.requireUser(c) ?? reviewPage(c, c.req.param("name")));
+
+  app.post("/skills/:name/review", async (c) => {
+    const gate = h.requireUser(c);
+    if (gate) return gate;
+    const name = c.req.param("name");
+    const form = await c.req.parseBody();
+    if (!csrfOk(c, form._csrf)) return reviewPage(c, name, "This form expired. Try again.", 403);
+    const version = Number(str(form.version));
+    const userId = c.get("user")!.id;
+    try {
+      if (str(form.action) === "dismiss") {
+        await skills.dismissPending(userId, name, version);
+        const left = (await skills.list(userId)).some((s) => s.name === name);
+        return c.redirect(left ? `/skills/${name}?done=dismissed` : "/skills", 302);
+      }
+      const proposal = await skills.get(userId, name, version);
+      if (proposal.bundle.containsCode) {
+        const stale = requireRecent(c, deps, `/skills/${name}/review`);
+        if (stale) return stale;
+      }
+      await skills.publishPending(userId, name, version, WEB);
+    } catch (err) {
+      if (err instanceof AppError && err.code === "version_conflict") return reviewPage(c, name, BEHIND, 409);
+      throw err;
+    }
+    await published(c, name);
+    return c.redirect(`/skills/${name}?done=published`, 302);
   });
 }
