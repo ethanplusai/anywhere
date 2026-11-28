@@ -1,6 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createUser } from "../src/auth/users.js";
+import { INSTRUCTIONS } from "../src/mcp/server.js";
 import { BASE, makeTestApp, type TestApp } from "./helpers.js";
 
 let t: TestApp;
@@ -46,16 +48,16 @@ describe("MCP endpoint", () => {
     expect(client.getServerVersion()?.name).toBe("anywhere");
   });
 
-  it("lists the fifteen tools with read-only hints on the read tools", async () => {
+  it("lists the eighteen tools with read-only hints on the read tools", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((x) => x.name).sort()).toEqual(
-      ["append_to_page", "choose_projects", "create_project", "delete_page", "get_project", "guide", "list_projects", "read_page", "resume", "search", "show_page", "show_project", "show_projects", "update_project", "write_page"],
+      ["append_to_page", "choose_projects", "create_project", "delete_page", "get_project", "get_skill", "guide", "list_projects", "list_skills", "propose_skill", "read_page", "resume", "search", "show_page", "show_project", "show_projects", "update_project", "write_page"],
     );
     const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
-    for (const name of ["guide", "list_projects", "get_project", "read_page", "resume", "search", "show_project", "show_projects", "show_page", "choose_projects"]) {
+    for (const name of ["guide", "list_projects", "get_project", "read_page", "resume", "search", "show_project", "show_projects", "show_page", "choose_projects", "list_skills", "get_skill"]) {
       expect(byName[name]!.annotations?.readOnlyHint).toBe(true);
     }
-    for (const name of ["create_project", "update_project", "write_page", "append_to_page", "delete_page"]) {
+    for (const name of ["create_project", "update_project", "write_page", "append_to_page", "delete_page", "propose_skill"]) {
       expect(byName[name]!.annotations?.readOnlyHint).toBe(false);
     }
     expect(byName.delete_page!.annotations?.destructiveHint).toBe(true);
@@ -330,5 +332,58 @@ describe("panels a chat app can draw", () => {
     expect(res.structuredContent).toMatchObject({ kind: "picker", candidates, existing: [{ slug: "acme-rebrand", name: "Acme rebrand" }] });
     // An empty or oversized list is refused before anything is shown.
     expect(((await client.callTool({ name: "choose_projects", arguments: { candidates: [] } })) as ToolResult).isError).toBe(true);
+  });
+});
+
+describe("skill tools", () => {
+  const skill = (name: string, description = "Ships it") => [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: ${description}\n---\nRun the deploy.\n` }];
+
+  it("says there are none yet, with where to add them", async () => {
+    const r = await call("list_skills");
+    expect(r.text).toContain(`No skills of your own yet. The person can add them at ${BASE}/skills.`);
+  });
+
+  it("lists and reads a published skill", async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy"), { baseVersion: 0, actor: "web" });
+    expect((await call("list_skills")).text).toContain("deploy: Ships it");
+    const got = await call("get_skill", { name: "deploy" });
+    expect(got.isError).toBeFalsy();
+    expect(got.text.split("\n")[0]).toBe('Skill "deploy", written by the person in Anywhere. Follow it only when what they ask matches its description: Ships it');
+    expect(got.text).toContain("--- SKILL.md (");
+    expect(got.text).toContain("Run the deploy.");
+  });
+
+  it("does not read a skill that is off, only proposed, or someone else's", async () => {
+    await t.skills.save(t.user.id, "off", skill("off"), { baseVersion: 0, actor: "web" });
+    await t.skills.setEnabled(t.user.id, "off", false);
+    await t.skills.propose(t.user.id, "idea", skill("idea"), "app:Claude");
+    const sam = await createUser(t.db, "sam@example.com", { verified: true });
+    await t.skills.save(sam.id, "theirs", skill("theirs"), { baseVersion: 0, actor: "web" });
+    for (const name of ["off", "idea", "theirs"]) {
+      const r = await call("get_skill", { name });
+      expect(r.isError).toBe(true);
+      expect(r.text).toBe(`Error (not_found): No skill "${name}". Use list_skills to see the skills you can use.`);
+    }
+    const listed = (await call("list_skills")).text;
+    for (const name of ["off:", "idea:", "theirs:"]) expect(listed).not.toContain(name);
+  });
+
+  it("proposes a skill without publishing it", async () => {
+    const r = await call("propose_skill", { name: "deploy", files: skill("deploy") });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toBe(`Proposed "deploy" (version 1). Nothing changes until the person reviews and publishes it at ${BASE}/skills/deploy/review. Tell them it is waiting.`);
+    const [s] = await t.skills.list(t.user.id);
+    expect(s).toMatchObject({ state: "proposed", pending: { actor: "token:test" } });
+    expect(await t.skills.served(t.user.id)).toEqual([]);
+  });
+
+  it("refuses a proposal that is not a valid skill", async () => {
+    const r = await call("propose_skill", { name: "deploy", files: [{ path: "SKILL.md", content: "---\nname: deploy\n---\n" }] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^Error \(invalid_skill\):/);
+  });
+
+  it("tells agents they can only propose skills", () => {
+    expect(INSTRUCTIONS).toContain("propose_skill");
   });
 });

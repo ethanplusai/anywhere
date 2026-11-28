@@ -66,7 +66,7 @@ export function mcpHandler(deps: Deps) {
     return run(request);
 
     async function run(req: Request): Promise<Response> {
-      const server = buildMcpServer(service, layout, userId, actor, { baseUrl: config.baseUrl });
+      const server = buildMcpServer(service, layout, userId, actor, { baseUrl: config.baseUrl, skills: deps.skills });
       // No sessionIdGenerator: stateless mode.
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await server.connect(transport);
