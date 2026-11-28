@@ -35,6 +35,11 @@ const EMAILED: Partial<Record<EventKind, (detail: string, product: string) => { 
   passkey_removed: (d, n) => ({ subject: `Passkey removed from ${n}`, heading: "A passkey was removed", lines: [`The passkey “${d}” can no longer sign in to your account.`] }),
   github_linked: (d, n) => ({ subject: `GitHub linked to ${n}`, heading: "GitHub was linked", lines: [`The GitHub account ${d} can now sign in to your account.`] }),
   github_unlinked: (_d, n) => ({ subject: `GitHub unlinked from ${n}`, heading: "GitHub was unlinked", lines: ["GitHub can no longer sign in to your account."] }),
+  skill_published: (d, n) => ({
+    subject: `A skill was published to ${n}`,
+    heading: "A skill was published",
+    lines: [`“${d}” is now available to every agent you connect.`, "If this wasn't you, sign out everywhere and remove the skill."],
+  }),
   email_changed: (d, n) => ({ subject: `Your ${n} email was changed`, heading: "Your email was changed", lines: [`Your account now uses ${d}. Sign-in codes and notices go there from now on.`] }),
 };
 
