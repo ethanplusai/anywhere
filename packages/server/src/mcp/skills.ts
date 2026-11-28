@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import type { Bundle } from "../skills/bundle.js";
 import { SKILL_FILES } from "../web/skill.generated.js";
 
 /*
  * The Anywhere skill, served over MCP with the Skills extension (io.modelcontextprotocol/skills,
  * beta). It is the same skill people can download (skill/anywhere): a SKILL.md and the files next
  * to it, each as its own resource under skill://anywhere/, listed with its size and SHA-256 so the
- * client can check what it loads.
+ * client can check what it loads. A person's own published skills are served beside it, under
+ * skill://personal/<name>/ (see personalSkill).
  */
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
@@ -76,11 +78,21 @@ export function skillEntry(s: Skill) {
   return { uri: s.uri, frontmatter: s.frontmatter, resources: s.files.map((f) => ({ uri: f.uri, digest: f.digest, size: f.size })) };
 }
 
-export function findSkill(uri: string): Skill | undefined {
-  return SKILLS.find((s) => s.uri === uri);
+/** A person's own published skill, served under skill://personal/<name>/. */
+export function personalSkill(b: Bundle): Skill {
+  const root = `skill://personal/${b.name}`;
+  return {
+    uri: `${root}/SKILL.md`,
+    frontmatter: b.frontmatter,
+    files: b.files.map((f) => ({ uri: `${root}/${f.path}`, mimeType: f.mimeType, text: f.content, size: f.size, digest: `sha256:${f.sha256}` })),
+  };
 }
 
-export function findSkillFile(uri: string): SkillFile | undefined {
-  for (const s of SKILLS) for (const f of s.files) if (f.uri === uri) return f;
+export function findSkill(skills: Skill[], uri: string): Skill | undefined {
+  return skills.find((s) => s.uri === uri);
+}
+
+export function findSkillFile(skills: Skill[], uri: string): SkillFile | undefined {
+  for (const s of skills) for (const f of s.files) if (f.uri === uri) return f;
   return undefined;
 }

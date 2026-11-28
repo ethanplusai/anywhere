@@ -1,5 +1,5 @@
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { findSkill, findSkillFile, SKILLS, SKILLS_EXTENSION, skillEntry } from "./skills.js";
+import { findSkill, findSkillFile, SKILLS_EXTENSION, skillEntry, type Skill } from "./skills.js";
 import { INSTRUCTIONS, SERVER_VERSION } from "./server.js";
 
 /*
@@ -66,9 +66,10 @@ const ok = (r: RpcRequest, result: Json) => json(200, { jsonrpc: "2.0", id: r.id
 
 /**
  * Answers a 2026-07-28 request. `legacy` runs a request through the SDK server (as an older
- * client's request would be) and returns its response.
+ * client's request would be) and returns its response. `skills` gives the skills this person's
+ * agents may load: the built-in one and their own published ones.
  */
-export async function handleModern(r: RpcRequest, legacy: (body: Json) => Promise<Response>): Promise<Response> {
+export async function handleModern(r: RpcRequest, legacy: (body: Json) => Promise<Response>, skills: () => Promise<Skill[]>): Promise<Response> {
   const meta = (r.params?._meta ?? {}) as Json;
   const version = meta[META_VERSION];
   if (r.method !== "server/discover" || version !== undefined) {
@@ -101,17 +102,17 @@ export async function handleModern(r: RpcRequest, legacy: (body: Json) => Promis
       });
     }
     case "skills/list":
-      return ok(r, { skills: SKILLS.map(skillEntry) });
+      return ok(r, { skills: (await skills()).map(skillEntry) });
     case "skills/get": {
       const uri = r.params?.uri;
-      const skill = typeof uri === "string" ? findSkill(uri) : undefined;
+      const skill = typeof uri === "string" ? findSkill(await skills(), uri) : undefined;
       if (!skill) return rpcError(r.id, 200, -32602, "No skill with that URI.");
       return ok(r, { skill: skillEntry(skill) });
     }
     case "resources/read": {
       const uri = r.params?.uri;
       if (typeof uri === "string" && uri.startsWith("skill://")) {
-        const file = findSkillFile(uri);
+        const file = findSkillFile(await skills(), uri);
         if (!file) return rpcError(r.id, 200, -32602, "No resource with that URI.");
         return ok(r, { contents: [{ uri: file.uri, mimeType: file.mimeType, text: file.text }] });
       }

@@ -5,6 +5,7 @@ import { mcpUrl, resourceMetadataUrl, type Deps } from "../deps.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { buildMcpServer } from "./server.js";
 import { handleModern, modernRequest } from "./modern.js";
+import { personalSkill, SKILLS } from "./skills.js";
 
 const MAX_MCP_BODY = 2 * 1024 * 1024;
 
@@ -58,7 +59,7 @@ export function mcpHandler(deps: Deps) {
           headers.set("mcp-protocol-version", LATEST_PROTOCOL_VERSION);
           headers.delete("mcp-session-id");
           return run(new Request(c.req.raw.url, { method: "POST", headers, body: JSON.stringify(message) }));
-        });
+        }, async () => [...SKILLS, ...(await deps.skills.served(userId)).map(personalSkill)]);
       }
       request = new Request(c.req.raw.url, { method: "POST", headers: c.req.raw.headers, body });
     }

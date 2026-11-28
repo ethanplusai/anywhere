@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseFrontmatter, SKILLS } from "../src/mcp/skills.js";
 import { SKILL_FILES } from "../src/web/skill.generated.js";
+import { createPat } from "../src/auth/tokens.js";
+import { createUser } from "../src/auth/users.js";
 import { BASE, makeTestApp, type TestApp } from "./helpers.js";
 
 /*
@@ -147,5 +149,57 @@ describe("MCP 2026-07-28", () => {
     const { tools } = await c.listTools();
     expect(tools.length).toBeGreaterThan(5);
     await c.close();
+  });
+});
+
+describe("a person's own skills over MCP 2026-07-28", () => {
+  const skill = (name: string, body = "Run the deploy.") => [
+    { path: "SKILL.md", content: `---\nname: ${name}\ndescription: Ships it\n---\n${body}\n` },
+    { path: "scripts/run.sh", content: "echo hi\n" },
+  ];
+
+  it("lists the built-in skill first, then the person's published skills, and serves each file to match", async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy"), { baseVersion: 0, actor: "web" });
+    const list = await rpc("skills/list");
+    const skills = list.result!.skills as { uri: string; frontmatter: Record<string, string>; resources: { uri: string; digest: string; size: number }[] }[];
+    expect(skills.map((s) => s.uri)).toEqual(["skill://anywhere/SKILL.md", "skill://personal/deploy/SKILL.md"]);
+    const mine = skills[1]!;
+    expect(mine.frontmatter).toEqual({ name: "deploy", description: "Ships it" });
+    expect(mine.resources.map((r) => r.uri)).toEqual(["skill://personal/deploy/SKILL.md", "skill://personal/deploy/scripts/run.sh"]);
+    for (const f of mine.resources) {
+      const read = await rpc("resources/read", { uri: f.uri });
+      const bytes = Buffer.from((read.result!.contents[0] as { text: string }).text, "utf8");
+      expect(bytes.length).toBe(f.size);
+      expect(`sha256:${createHash("sha256").update(bytes).digest("hex")}`).toBe(f.digest);
+    }
+    const got = await rpc("skills/get", { uri: "skill://personal/deploy/SKILL.md" });
+    expect(got.result!.skill.uri).toBe("skill://personal/deploy/SKILL.md");
+  });
+
+  it("never serves a skill that is turned off or only proposed", async () => {
+    await t.skills.save(t.user.id, "off", skill("off"), { baseVersion: 0, actor: "web" });
+    await t.skills.setEnabled(t.user.id, "off", false);
+    await t.skills.propose(t.user.id, "idea", skill("idea"), "app:Claude");
+    const list = await rpc("skills/list");
+    expect((list.result!.skills as { uri: string }[]).map((s) => s.uri)).toEqual(["skill://anywhere/SKILL.md"]);
+    for (const name of ["off", "idea"]) {
+      expect((await rpc("skills/get", { uri: `skill://personal/${name}/SKILL.md` })).error!.code).toBe(-32602);
+      expect((await rpc("resources/read", { uri: `skill://personal/${name}/SKILL.md` })).error!.code).toBe(-32602);
+    }
+  });
+
+  it("answers for another person's skill exactly as for one that does not exist", async () => {
+    const sam = await createUser(t.db, "sam@example.com", { verified: true });
+    await createPat(t.db, sam.id, "sam");
+    await t.skills.save(sam.id, "secret-plan", skill("secret-plan"), { baseVersion: 0, actor: "web" });
+    const theirs = await rpc("skills/get", { uri: "skill://personal/secret-plan/SKILL.md" });
+    const none = await rpc("skills/get", { uri: "skill://personal/nothing-here/SKILL.md" });
+    expect(theirs.error).toEqual({ ...none.error });
+    const theirRead = await rpc("resources/read", { uri: "skill://personal/secret-plan/SKILL.md" });
+    const noRead = await rpc("resources/read", { uri: "skill://personal/nothing-here/SKILL.md" });
+    expect(theirRead.error).toEqual({ ...noRead.error });
+    expect(theirRead.error!.code).toBe(-32602);
+    const list = await rpc("skills/list");
+    expect(JSON.stringify(list.result)).not.toContain("secret-plan");
   });
 });
