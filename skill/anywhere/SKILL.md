@@ -139,20 +139,20 @@ current and readable by a person.
 ```markdown
 # Plan
 
-### Goal
+## Goal
 One line: what done looks like.
 
-### Phases
+## Phases
 - [x] Phase 1: what it covers
 - [ ] Phase 2: what it covers
 
-### Now
+## Now
 - What is in progress, by whom, and where (branch, file or document).
 
-### Next
+## Next
 1. The next step, specific enough to start without asking.
 
-### Blocked
+## Blocked
 - Nothing.
 ```
 
@@ -173,16 +173,16 @@ and leave out a section that does not apply:
 ```markdown
 # Where it lives
 
-### Code
+## Code
 - Repository: host/owner/name, default branch. Folders on this computer, if it matters.
 
-### Hosting
+## Hosting
 - Where it runs, its domains, and how a change reaches production.
 
-### Services
+## Services
 - Databases, sign-in, email, payments and other services it uses, by name. Never keys.
 
-### How the parts connect
+## How the parts connect
 - Which part calls or depends on which, including other projects.
 ```
 
@@ -321,6 +321,10 @@ to that project with `update_project` (pass its existing repos too).
 
 ## Skills and the main agent file
 
+- When the person asks for a skill, or you notice them explaining the same steps again and again
+  (offer first), draft one with `propose_skill`. It waits for them to review and publish it in the
+  browser; nothing changes for any agent until they do. To change one of their skills, read it with
+  `get_skill` first and pass the version you read as `base_version`.
 - `get_project` and `resume` may list "Skills for this project": the person's Library skills that
   apply to it. Load one with `get_skill` when the work matches its description.
 - When the person asks to sync their skills or their main agent file, or says a skill they changed

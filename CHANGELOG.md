@@ -41,6 +41,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The Anywhere skill's `plan.md` and `where.md` templates use the same heading levels as `guide`
+  (`## Goal`, not `### Goal`), and the skill now explains `propose_skill`.
 - Buttons in the in-chat panels (such as Confirm on the map of your work) post their message into the
   chat again, in the shape MCP Apps requires (a list of content blocks). Where an app will not post
   messages, the panel gives the choices to the agent as context and asks you to send "go", and only
