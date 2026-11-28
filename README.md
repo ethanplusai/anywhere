@@ -108,7 +108,34 @@ History shows every kept version of a page, who made it and exactly what changed
 
 Skills keeps the instructions you want every agent to follow, such as how you deploy or how you write a release note. Write or paste a `SKILL.md` there, add any files that go with it, and publish. Claude and Claude Code load your skills over MCP the way they load the Anywhere skill. Other agents read them with `list_skills` and `get_skill`.
 
-Only you publish a skill, in the browser. An agent can propose one with `propose_skill`, or a change to one; you see what it changes and publish or dismiss it. Every publish is emailed to you, and publishing a skill with scripts in it asks you to confirm it's you first. Each skill keeps its earlier versions, and you can turn one off without deleting it. An account holds up to 25 skills, each up to 20 files and 512 KB.
+Only you publish a skill, in the browser. An agent can propose one with `propose_skill`, or a change to one; you see what it changes and publish or dismiss it. Every publish is emailed to you, and publishing a skill with scripts in it asks you to confirm it's you first. Each skill keeps its earlier versions, and you can turn one off without deleting it. An account holds up to 200 skills, each up to 100 files and 4 MB.
+
+Each skill is **Always** or **Library**:
+
+- **Always** skills go to every agent, in every chat. Keep the ones you use every day here.
+- **Library** skills are kept, but not sent to every chat. An agent loads one when you ask ("use my web design skills"), or when it opens a project that uses one of the skill's tags.
+
+Tags are short labels such as `web-design` or `acme`. They group your skills on the Skills page, and on a project's "Skills for this project" page you name the tags that project uses.
+
+### Your main agent file
+
+Instructions keeps one copy of the file every coding agent reads at the start of a session: `CLAUDE.md` for Claude Code, `AGENTS.md` for Codex, `GEMINI.md` for Gemini. Edit it in the browser, with history, and `anywr sync` writes it to every agent on your computer. Keys, tokens and passwords are refused.
+
+### Keeping your agents in step
+
+`anywr sync` keeps your skills and your main agent file the same in every coding agent, while the files stay where each agent expects them. Your agents read their own folders, so they keep working when you're offline.
+
+```sh
+anywr sync --setup   # once per computer: what to sync, and a start-up step for Claude Code
+anywr sync           # any time; Claude Code runs it at the start of every session
+```
+
+- Always skills go into `~/.claude/skills` for Claude Code and `~/.agents/skills` for Codex, Gemini and other agents that read it.
+- The first sync uploads the skills already on your computer, after asking.
+- An edit on either side reaches the other. If a skill changed in both places, Anywhere's copy goes to `~/.config/anywr/conflicts/` and your folder is left alone until you merge.
+- Anything sync removes is moved to `~/.config/anywr/backup/` first.
+- In a linked project folder, the Library skills with that project's tags are written into the folder's own `.claude/skills` and `.agents/skills`, and kept out of git.
+- Folders other tools manage are never touched: Claude's synced skills, Codex's system skills, and anything without a `SKILL.md`.
 
 ## Quick start
 
@@ -244,6 +271,7 @@ anywr login https://app.anywr.ai   # with a personal access token from Settings,
 anywr link acme-rebrand            # mirror into .anywhere/, git-ignored
 anywr pull                         # fetch what other agents changed
 anywr push                         # send your edits; conflicts become .remote.md files
+anywr sync                         # pages, plus your skills and main agent file (see above)
 ```
 
 The contract between the CLI and the server is [docs/api.md](docs/api.md).
