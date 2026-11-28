@@ -4,6 +4,7 @@ import { CliError } from "../errors.js";
 import { syncInstructions, type InstructionsResult } from "./instructions-sync.js";
 import { skillDirs } from "./locations.js";
 import { renderProject, syncProject } from "./project-sync.js";
+import { runSetup } from "./setup.js";
 import { syncSkills, type SkillSyncResult } from "./skills-sync.js";
 import { readState, writeState, type SyncState } from "./state.js";
 
@@ -22,7 +23,7 @@ export type SyncEnv = {
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
 };
-export type SyncOpts = { yes?: boolean | undefined; quiet?: boolean | undefined; json?: boolean | undefined };
+export type SyncOpts = { yes?: boolean | undefined; quiet?: boolean | undefined; json?: boolean | undefined; setup?: boolean | undefined; server?: string | undefined };
 
 export const QUIET_TIME_LIMIT_MS = 5000;
 
@@ -68,6 +69,11 @@ function reportInstructions(r: InstructionsResult, e: SyncEnv, quiet: boolean): 
 
 export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
   const quiet = o.quiet === true;
+  if (o.setup) {
+    if (quiet) throw new CliError("--setup asks questions, so it can't be --quiet.", 2);
+    await runSetup({ yes: o.yes === true, server: o.server }, { env: e.env, stdout: e.stdout, ...(e.ask ? { ask: e.ask } : {}), ...(e.sleep ? { sleep: e.sleep } : {}), now: e.now ?? (() => new Date()) });
+    return syncCommand({ ...o, setup: false }, e);
+  }
   try {
     const state = await readState(e.env);
     if (!state?.setupAt) {

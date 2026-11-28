@@ -73,6 +73,15 @@ describe("anywr sync", () => {
   });
 });
 
+describe("help", () => {
+  it("lists sync and skills remove, and explains sync", async () => {
+    const top = await w.run(["--help"]);
+    expect(top.out).toContain("sync ");
+    expect(top.out).toContain("skills remove <name>");
+    expect((await w.run(["sync", "--help"])).out).toContain("Usage: anywr sync [--setup] [--yes] [--quiet]");
+  });
+});
+
 describe("anywr skills remove", () => {
   it("deletes the skill everywhere and backs up the local copies", async () => {
     await setUp();
