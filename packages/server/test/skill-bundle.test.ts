@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { assertSkillName, checkBundle, parseSkillFrontmatter, type SkillFileInput } from "../src/skills/bundle.js";
+import { assertSkillName, assertTag, bundleDigest, checkBundle, parseSkillFrontmatter, type SkillFileInput } from "../src/skills/bundle.js";
 import { AppError } from "../src/service/errors.js";
 
 /*
@@ -82,14 +82,14 @@ describe("checkBundle", () => {
       [skill(), { path: ".hidden", content: "x" }],
       [skill(), { path: "tool.exe", content: "x" }],
       [skill(), skill()],
-      [skill(), ...Array.from({ length: 20 }, (_, i) => ({ path: `f${i}.md`, content: "x" }))],
+      [skill(), ...Array.from({ length: 100 }, (_, i) => ({ path: `f${i}.md`, content: "x" }))],
     ];
     for (const files of bad) expect(codeOf(() => checkBundle("deploy", files)), JSON.stringify(files).slice(0, 120)).toBe("invalid_skill");
   });
 
   it("refuses files and bundles over the size limits", () => {
-    expect(codeOf(() => checkBundle("deploy", [skill(), { path: "big.md", content: "x".repeat(131073) }]))).toBe("too_large");
-    const parts = Array.from({ length: 5 }, (_, i) => ({ path: `p${i}.md`, content: "x".repeat(120000) }));
+    expect(codeOf(() => checkBundle("deploy", [skill(), { path: "big.md", content: "x".repeat(524289) }]))).toBe("too_large");
+    const parts = Array.from({ length: 9 }, (_, i) => ({ path: `p${i}.md`, content: "x".repeat(500000) }));
     expect(codeOf(() => checkBundle("deploy", [skill(), ...parts]))).toBe("too_large");
   });
 
@@ -113,5 +113,47 @@ describe("assertSkillName", () => {
     for (const n of ["Deploy", "-x", "anywhere", "personal", "", "a".repeat(65), 3]) {
       expect(codeOf(() => assertSkillName(n))).toBe("invalid_body");
     }
+  });
+});
+
+/** The same value is pinned in the CLI's tests: both sides must compute a skill's digest alike. */
+const DIGEST_FIXTURE = {
+  files: [
+    { path: "b.md", content: "B\n" },
+    { path: "SKILL.md", content: "hi \u00e9\n" },
+  ],
+  digest: "16f81d5616d820fc638d5f624c953c11ca524a196378e7deac4340bc94020c1b",
+};
+
+describe("bundleDigest", () => {
+  it("matches the documented construction and ignores file order", () => {
+    expect(bundleDigest(DIGEST_FIXTURE.files)).toBe(DIGEST_FIXTURE.digest);
+    expect(bundleDigest([...DIGEST_FIXTURE.files].reverse())).toBe(DIGEST_FIXTURE.digest);
+    const one = [{ path: "SKILL.md", content: "x" }];
+    const inner = createHash("sha256").update(Buffer.from("x")).digest("hex");
+    expect(bundleDigest(one)).toBe(createHash("sha256").update(`SKILL.md\0${inner}\n`).digest("hex"));
+  });
+});
+
+describe("room for real-world skills", () => {
+  it("accepts html, xsd and cjs files, and marks cjs as code", () => {
+    const b = checkBundle("deploy", [skill(), { path: "t/page.html", content: "<p>" }, { path: "schemas/a.xsd", content: "<x/>" }, { path: "run.cjs", content: "1" }]);
+    expect(b.containsCode).toBe(true);
+    expect(b.files.map((f) => f.path)).toContain("schemas/a.xsd");
+  });
+
+  it("holds up to 100 files and refuses a file over 512 KB", () => {
+    const many = Array.from({ length: 99 }, (_, i) => ({ path: `f${i}.md`, content: "x" }));
+    expect(checkBundle("deploy", [skill(), ...many]).files.length).toBe(100);
+    expect(codeOf(() => checkBundle("deploy", [skill(), ...many, { path: "g.md", content: "x" }]))).toBe("invalid_skill");
+    expect(codeOf(() => checkBundle("deploy", [skill(), { path: "big.md", content: "x".repeat(524289) }]))).toBe("too_large");
+    expect(checkBundle("deploy", [skill(), { path: "big.md", content: "x".repeat(524288) }]).files.length).toBe(2);
+  });
+});
+
+describe("assertTag", () => {
+  it("accepts lowercase tags and refuses others", () => {
+    expect(() => assertTag("web-design")).not.toThrow();
+    for (const t of ["Web Design", "", "-x", 3]) expect(codeOf(() => assertTag(t))).toBe("invalid_body");
   });
 });

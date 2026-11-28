@@ -29,7 +29,8 @@ export interface Bundle {
   containsCode: boolean;
 }
 
-export const SKILL_LIMITS = { maxSkills: 25, maxFiles: 20, maxFileBytes: 131072, maxBundleBytes: 524288 } as const;
+export const SKILL_LIMITS = { maxSkills: 200, maxFiles: 100, maxFileBytes: 524288, maxBundleBytes: 4194304 } as const;
+export const MAX_TAGS = 10;
 export const RESERVED_SKILL_NAMES = ["anywhere", "personal"] as const;
 const MAX_DESCRIPTION = 1024;
 
@@ -48,8 +49,16 @@ const MIME: Record<string, string> = {
   ts: "text/javascript",
   py: "text/x-python",
   sh: "text/x-shellscript",
+  cjs: "text/javascript",
+  css: "text/css",
+  html: "text/html",
+  xml: "application/xml",
+  xsd: "application/xml",
+  svg: "image/svg+xml",
+  csv: "text/csv",
+  toml: "application/toml",
 };
-const CODE = new Set(["mjs", "js", "ts", "py", "sh"]);
+const CODE = new Set(["mjs", "cjs", "js", "ts", "py", "sh"]);
 
 const invalid = (message: string) => new AppError(422, "invalid_skill", message);
 
@@ -60,6 +69,25 @@ export function assertSkillName(name: unknown): asserts name is string {
   if ((RESERVED_SKILL_NAMES as readonly string[]).includes(name)) {
     throw new AppError(422, "invalid_body", `"${name}" is reserved. Pick another name for the skill.`);
   }
+}
+
+export function assertTag(tag: unknown): asserts tag is string {
+  if (typeof tag !== "string" || !NAME_RE.test(tag)) {
+    throw new AppError(422, "invalid_body", "A tag is lowercase letters, numbers and dashes, at most 64 characters, such as web-design.");
+  }
+}
+
+/**
+ * One digest for a whole skill, computed the same way by the server and the anywr command: files
+ * sorted by path, each as `path NUL sha256(content) LF`, and the sha256 of that.
+ */
+export function bundleDigest(files: { path: string; content: string }[]): string {
+  const lines = files
+    .map((f) => ({ path: f.path, sha: sha256Hex(Buffer.from(f.content, "utf8")) }))
+    .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+    .map((f) => `${f.path}\0${f.sha}\n`)
+    .join("");
+  return sha256Hex(Buffer.from(lines, "utf8"));
 }
 
 function unquote(v: string): string {

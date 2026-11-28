@@ -4,7 +4,7 @@ import { DEFAULT_LIMITS, type Limits } from "../src/config.js";
 import type { Db } from "../src/db/db.js";
 import { AppError } from "../src/service/errors.js";
 import { createSkillService, type SkillService } from "../src/service/skills.js";
-import type { SkillFileInput } from "../src/skills/bundle.js";
+import { bundleDigest, type SkillFileInput } from "../src/skills/bundle.js";
 import { freshDb } from "./helpers.js";
 
 let db: Db;
@@ -140,10 +140,10 @@ describe("skills", () => {
     expect(await storage(me)).toBe(before);
   });
 
-  it("allows 25 skills", async () => {
-    for (let i = 0; i < 25; i++) await svc.save(me, `s${i}`, files("x", `s${i}`), { baseVersion: 0, actor: "web" });
-    expect(await codeOf(svc.save(me, "s25", files("x", "s25"), { baseVersion: 0, actor: "web" }))).toBe("quota_exceeded");
-    expect(await codeOf(svc.propose(me, "s25", files("x", "s25"), "app:x"))).toBe("quota_exceeded");
+  it("an account can hold 200 skills", async () => {
+    for (let i = 0; i < 200; i++) await svc.save(me, `s${i}`, files("x", `s${i}`), { baseVersion: 0, actor: "web" });
+    expect(await codeOf(svc.save(me, "s200", files("x", "s200"), { baseVersion: 0, actor: "web" }))).toBe("quota_exceeded");
+    expect(await codeOf(svc.propose(me, "s200", files("x", "s200"), "app:x"))).toBe("quota_exceeded");
   });
 
   it("keeps the last versions but never trims the published or pending one", async () => {
@@ -185,5 +185,52 @@ describe("skills", () => {
     expect((await svc.get(me, "deploy")).bundle.files[0]!.content).toContain("Old.");
     await svc.remove(me, "deploy");
     expect(await svc.list(me)).toEqual([]);
+  });
+});
+
+describe("Always, Library and tags", () => {
+  it("new skills are always, with no tags", async () => {
+    const s = await svc.save(me, "deploy", files(), { baseVersion: 0, actor: "web" });
+    expect(s).toMatchObject({ mode: "always", tags: [] });
+    expect(s.digest).toBe(bundleDigest(files()));
+  });
+
+  it("setTags keeps at most 10 and refuses bad ones", async () => {
+    await svc.save(me, "deploy", files(), { baseVersion: 0, actor: "web" });
+    await svc.setTags(me, "deploy", ["web", "acme", "web"]);
+    expect((await svc.list(me))[0]!.tags).toEqual(["acme", "web"]);
+    const eleven = Array.from({ length: 11 }, (_, i) => `t${i}`);
+    expect(await codeOf(svc.setTags(me, "deploy", eleven))).toBe("invalid_body");
+    expect(await codeOf(svc.setTags(me, "deploy", ["Bad Tag"]))).toBe("invalid_body");
+    expect(await codeOf(svc.setTags(other, "deploy", ["web"]))).toBe("not_found");
+  });
+
+  it("served filters by mode and tags", async () => {
+    await svc.save(me, "deploy", files(), { baseVersion: 0, actor: "web" });
+    await svc.save(me, "hero", files("x", "hero"), { baseVersion: 0, actor: "web" });
+    await svc.setMode(me, "hero", "library");
+    await svc.setTags(me, "hero", ["web-design"]);
+    expect((await svc.served(me)).map((b) => b.name)).toEqual(["deploy", "hero"]);
+    expect((await svc.served(me, { mode: "always" })).map((b) => b.name)).toEqual(["deploy"]);
+    const lib = await svc.served(me, { mode: "library", tags: ["web-design"] });
+    expect(lib.map((b) => [b.name, b.mode, b.tags])).toEqual([["hero", "library", ["web-design"]]]);
+    expect(await svc.served(me, { mode: "library", tags: ["acme"] })).toEqual([]);
+    expect(await codeOf(svc.setMode(me, "hero", "sometimes" as never))).toBe("invalid_body");
+  });
+
+  it("saveSynced bases on the published version, not a waiting proposal", async () => {
+    await svc.save(me, "deploy", files(), { baseVersion: 0, actor: "web" });
+    await svc.propose(me, "deploy", files("proposed"), "app:x", 1);
+    const s = await svc.saveSynced(me, "deploy", files("from disk"), { baseVersion: 1, actor: "cli" });
+    expect(s).toMatchObject({ publishedVersion: 3, pending: { version: 2, baseVersion: 1 } });
+    expect((await svc.served(me))[0]!.files[0]!.content).toContain("from disk");
+  });
+
+  it("saveSynced refuses a stale base and creates with base 0", async () => {
+    const c = await svc.saveSynced(me, "deploy", files(), { baseVersion: 0, actor: "cli" });
+    expect(c).toMatchObject({ publishedVersion: 1, mode: "always" });
+    await svc.save(me, "deploy", files("two"), { baseVersion: 1, actor: "web" });
+    expect(await codeOf(svc.saveSynced(me, "deploy", files("three"), { baseVersion: 1, actor: "cli" }))).toBe("version_conflict");
+    expect(await codeOf(svc.saveSynced(me, "deploy", files("three"), { baseVersion: 0, actor: "cli" }))).toBe("version_conflict");
   });
 });

@@ -9,6 +9,7 @@ import { APP_HTML, APP_PANEL, PANEL_MIME, projectPanelData, who, type BoardPanel
 import { renderMarkdown } from "../web/render.js";
 import type { Page, Service } from "../service/projects.js";
 import type { SkillService } from "../service/skills.js";
+import { SKILL_LIMITS } from "../skills/bundle.js";
 
 export const SERVER_VERSION = "0.1.0";
 
@@ -586,7 +587,7 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
         base_version: z.number().int().min(1).optional().describe("For a change to an existing skill: the version get_skill returned. Leave out for a new skill."),
         files: z
           .array(z.object({ path: z.string().max(400).describe("e.g. SKILL.md or scripts/run.py"), content: z.string() }))
-          .max(20)
+          .max(SKILL_LIMITS.maxFiles)
           .describe("Every file of the skill, SKILL.md included."),
       },
       annotations: WRITE,
