@@ -1,6 +1,7 @@
 import { Api, type RemoteSkill } from "../api.js";
 import { tokenFor } from "../config.js";
 import { CliError } from "../errors.js";
+import { syncInstructions, type InstructionsResult } from "./instructions-sync.js";
 import { skillDirs } from "./locations.js";
 import { syncSkills, type SkillSyncResult } from "./skills-sync.js";
 import { readState, writeState, type SyncState } from "./state.js";
@@ -51,6 +52,18 @@ function report(r: SkillSyncResult, e: SyncEnv, quiet: boolean): void {
   if (problems.length) (quiet ? e.stdout : e.stderr)(problems.join("\n") + "\n");
 }
 
+function reportInstructions(r: InstructionsResult, e: SyncEnv, quiet: boolean): void {
+  if (r.action === "conflict") {
+    (quiet ? e.stdout : e.stderr)(
+      `Conflict: your main agent file changed here and in Anywhere. Anywhere's copy is in ${r.conflictPath}. Merge what you want into your agent file, delete that copy, then run anywr sync.\n`,
+    );
+    return;
+  }
+  if (quiet) return;
+  const text = { none: "Main agent file: in step.", uploaded: "Main agent file: uploaded, and copied to every agent here.", chose: "Main agent file: uploaded the one you chose; the others are in the backup folder.", written: "Main agent file: updated here from Anywhere." }[r.action];
+  e.stdout(text + "\n");
+}
+
 export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
   const quiet = o.quiet === true;
   try {
@@ -74,7 +87,10 @@ export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
     });
     await writeState(e.env, state);
     report(r, e, quiet);
-    return quiet ? 0 : r.conflicts.length ? 1 : 0;
+    const ins = await syncInstructions({ api, env: e.env, state, ...(e.ask && !quiet ? { ask: e.ask } : {}), yes: o.yes === true, now });
+    await writeState(e.env, state);
+    reportInstructions(ins, e, quiet);
+    return quiet ? 0 : r.conflicts.length || ins.action === "conflict" ? 1 : 0;
   } catch (err) {
     if (quiet) return 0; // offline, slow or signed out: the agent uses what is on disk
     throw err;
