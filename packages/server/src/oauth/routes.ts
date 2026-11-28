@@ -75,9 +75,12 @@ export function oauthRoutes(deps: Deps): Hono<WebEnv> {
   });
   const issuer = config.baseUrl;
   const resource = mcpUrl(config);
-  /** The MCP URL, the issuer and the issuer with a slash all name the one protected resource. */
+  /**
+   * The MCP URL, the issuer and the issuer with a slash all name the one protected resource, and so
+   * does the MCP URL with ?skills=files (the address coding agents connect to).
+   */
   const normaliseResource = (r: string | null): string | null =>
-    r === null ? null : [resource, issuer, `${issuer}/`, config.mcpOrigin, `${config.mcpOrigin}/`].includes(r) ? resource : r;
+    r === null ? null : [resource, `${resource}?skills=files`, issuer, `${issuer}/`, config.mcpOrigin, `${config.mcpOrigin}/`].includes(r) ? resource : r;
   const app = new Hono<WebEnv>();
 
   // Browser-based MCP clients read metadata and call the token and registration endpoints cross-origin.

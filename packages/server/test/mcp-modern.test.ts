@@ -27,9 +27,9 @@ const META = {
   "io.modelcontextprotocol/clientCapabilities": {},
 };
 let nextId = 1;
-async function rpc(method: string, params: Record<string, unknown> = {}, opts: { meta?: Record<string, unknown> | null; token?: string | null } = {}) {
+async function rpc(method: string, params: Record<string, unknown> = {}, opts: { meta?: Record<string, unknown> | null; token?: string | null; path?: string } = {}) {
   const meta = opts.meta === undefined ? META : opts.meta;
-  const res = await t.fetch("/mcp", {
+  const res = await t.fetch(opts.path ?? "/mcp", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -149,6 +149,26 @@ describe("MCP 2026-07-28", () => {
     const { tools } = await c.listTools();
     expect(tools.length).toBeGreaterThan(5);
     await c.close();
+  });
+});
+
+describe("which skills the Skills extension carries", () => {
+  const skill = (name: string) => [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: Ships it\n---\nDo it.\n` }];
+
+  it("skills/list carries only always skills", async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy"), { baseVersion: 0, actor: "web" });
+    await t.skills.save(t.user.id, "hero", skill("hero"), { baseVersion: 0, actor: "web" });
+    await t.skills.setMode(t.user.id, "hero", "library");
+    const uris = ((await rpc("skills/list")).result!.skills as { uri: string }[]).map((s) => s.uri);
+    expect(uris).toEqual(["skill://anywhere/SKILL.md", "skill://personal/deploy/SKILL.md"]);
+    expect((await rpc("skills/get", { uri: "skill://personal/hero/SKILL.md" })).error!.code).toBe(-32602);
+  });
+
+  it("with ?skills=files skills/list has only the built-in skill", async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy"), { baseVersion: 0, actor: "web" });
+    const uris = ((await rpc("skills/list", {}, { path: "/mcp?skills=files" })).result!.skills as { uri: string }[]).map((s) => s.uri);
+    expect(uris).toEqual(["skill://anywhere/SKILL.md"]);
+    expect((await rpc("resources/read", { uri: "skill://personal/deploy/SKILL.md" }, { path: "/mcp?skills=files" })).error!.code).toBe(-32602);
   });
 });
 

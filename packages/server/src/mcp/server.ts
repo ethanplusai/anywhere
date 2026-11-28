@@ -105,7 +105,7 @@ export function buildMcpServer(
   layout: Layout,
   userId: string,
   actor: string | null = null,
-  options: { baseUrl?: string; skills?: SkillService } = {},
+  options: { baseUrl?: string; skills?: SkillService; skillsOnDisk?: boolean } = {},
 ): McpServer {
   const server = new McpServer({ name: "anywhere", version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
 
@@ -544,13 +544,13 @@ export function buildMcpServer(
       }),
   );
 
-  if (options.skills) registerSkillTools(server, options.skills, userId, actor, baseUrl ?? "");
+  if (options.skills) registerSkillTools(server, options.skills, userId, actor, baseUrl ?? "", options.skillsOnDisk ?? false);
 
   return server;
 }
 
 /** The person's own skills, for agents that do not load them through the Skills extension. Agents only propose. */
-function registerSkillTools(server: McpServer, skills: SkillService, userId: string, actor: string | null, baseUrl: string): void {
+function registerSkillTools(server: McpServer, skills: SkillService, userId: string, actor: string | null, baseUrl: string, skillsOnDisk: boolean): void {
   const name = z.string().max(64).describe("The skill's name, lowercase with dashes, e.g. deploy-prod.");
   const notFound = (n: string) => new AppError(404, "not_found", `No skill "${n.slice(0, 80)}". Use list_skills to see the skills you can use.`);
 
@@ -567,8 +567,16 @@ function registerSkillTools(server: McpServer, skills: SkillService, userId: str
         const served = await skills.served(userId);
         const builtIn = "- anywhere: how to use Anywhere itself (the guide tool gives the same)";
         if (!served.length) return `No skills of your own yet. The person can add them at ${baseUrl}/skills.\n${builtIn}`;
-        const lines = served.map((b) => `- ${b.name}: ${b.frontmatter.description}${b.containsCode ? " (contains code)" : ""}`);
-        return [...lines, builtIn].join("\n");
+        const line = (b: (typeof served)[number]) => {
+          const label = b.mode === "library" ? ` [library${b.tags.length ? `; tags: ${b.tags.join(", ")}` : ""}]` : "";
+          return `- ${b.name}${label}: ${b.frontmatter.description}${b.containsCode ? " (contains code)" : ""}`;
+        };
+        const always = served.filter((b) => b.mode === "always").map(line);
+        const library = served.filter((b) => b.mode === "library").map(line);
+        if (skillsOnDisk) {
+          return ["Your Always skills are on this computer in your agent's skills folder; Library skills below load with get_skill.", ...library, builtIn].join("\n");
+        }
+        return [...always, ...library, builtIn].join("\n");
       }),
   );
 

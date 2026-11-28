@@ -9,9 +9,9 @@ let t: TestApp;
 let client: Client;
 let lastTransport: StreamableHTTPClientTransport;
 
-async function connect(token: string): Promise<Client> {
+async function connect(token: string, path = "/mcp"): Promise<Client> {
   const c = new Client({ name: "test-client", version: "1.0.0" });
-  const transport = (lastTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+  const transport = (lastTransport = new StreamableHTTPClientTransport(new URL(`${BASE}${path}`), {
     fetch: (url, init) => t.fetch(String(url), init),
     requestInit: { headers: { authorization: `Bearer ${token}` } },
   }));
@@ -363,6 +363,39 @@ describe("a project's skills", () => {
     expect(r.isError).toBeFalsy();
     const got = (await (await t.api("GET", "/projects/site")).json()) as { project: { skillTags: string[] } };
     expect(got.project.skillTags).toEqual(["acme", "web-design"]);
+  });
+});
+
+describe("Library skills through the tools", () => {
+  const skill = (name: string, description: string) => [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: ${description}\n---\nDo it.\n` }];
+
+  beforeEach(async () => {
+    await t.skills.save(t.user.id, "deploy", skill("deploy", "Ships it"), { baseVersion: 0, actor: "web" });
+    await t.skills.save(t.user.id, "hero", skill("hero", "Hero sections"), { baseVersion: 0, actor: "web" });
+    await t.skills.setMode(t.user.id, "hero", "library");
+    await t.skills.setTags(t.user.id, "hero", ["acme", "web-design"]);
+  });
+
+  it("list_skills marks library skills and their tags", async () => {
+    const text = (await call("list_skills")).text;
+    expect(text).toContain("- deploy: Ships it");
+    expect(text).toContain("- hero [library; tags: acme, web-design]: Hero sections");
+    expect(text.indexOf("deploy")).toBeLessThan(text.indexOf("hero"));
+  });
+
+  it("get_skill reads a library skill", async () => {
+    const r = await call("get_skill", { name: "hero" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Do it.");
+  });
+
+  it("with ?skills=files list_skills leaves always skills out and says where they are", async () => {
+    client = await connect(t.token, "/mcp?skills=files");
+    const text = (await call("list_skills")).text;
+    expect(text.split("\n")[0]).toBe("Your Always skills are on this computer in your agent's skills folder; Library skills below load with get_skill.");
+    expect(text).not.toContain("- deploy:");
+    expect(text).toContain("- hero [library; tags: acme, web-design]: Hero sections");
+    expect((await call("get_skill", { name: "deploy" })).isError).toBeFalsy();
   });
 });
 
