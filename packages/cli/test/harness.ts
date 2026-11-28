@@ -15,6 +15,8 @@ export class World {
   url = "";
   secret = "";
   sleeps: number[] = [];
+  /** Answers to questions the command asks, in order. */
+  answers: string[] = [];
 
   async start(): Promise<this> {
     mkdirSync(this.work, { recursive: true });
@@ -40,6 +42,7 @@ export class World {
       stdout: (s) => void (out += s),
       stderr: (s) => void (err += s),
       readSecret: async () => this.secret,
+      ask: async () => this.answers.shift() ?? "",
       sleep: async (ms) => void this.sleeps.push(ms),
     });
     return { code, out, err, json: () => JSON.parse(out) };

@@ -8,6 +8,7 @@ import { pull, push, status, type Ctx } from "./engine.js";
 import { CliError } from "./errors.js";
 import { DIR, LINK, findLinked, readLink, writeLink, type LinkFile, type Linked } from "./link.js";
 import { renderStatus, renderSync, syncJson } from "./render.js";
+import { skillsCommand, syncCommand as syncAll } from "./setup/command.js";
 
 export type Env = {
   cwd: string;
@@ -16,6 +17,8 @@ export type Env = {
   stderr: (s: string) => void;
   /** Ask for a secret without echoing it. */
   readSecret: (prompt: string) => Promise<string>;
+  /** Ask a question and return the answer; absent when nobody can answer (no terminal). */
+  ask?: (prompt: string) => Promise<string>;
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -31,10 +34,14 @@ Commands:
   pull                     Fetch pages changed on the server
   push                     Send pages changed here
   status                   Show what differs
+  sync                     Keep your skills and main agent file in step with every agent here (--setup first)
+  skills remove <name>     Delete a skill from Anywhere and from this computer (copies go to a backup)
 
 Options:
   --json                   Machine-readable output (status, pull, push, projects)
   --server <url>           Server to use when not given by the link or a single login (link, projects)
+  --yes                    Answer yes to questions (sync, skills remove)
+  --quiet                  For start-up hooks: print only what needs attention, never fail (sync)
   -h, --help               Show help
   -v, --version            Show the version
 
@@ -51,6 +58,8 @@ const COMMAND_HELP: Record<string, string> = {
   pull: "Usage: anywr pull [--json]\n",
   push: "Usage: anywr push [--json]\n",
   status: "Usage: anywr status [--json]\n",
+  sync: "Usage: anywr sync [--setup] [--yes] [--quiet]\nKeeps your skills and main agent file (CLAUDE.md, AGENTS.md, GEMINI.md) in step between Anywhere and every agent on this computer. Run anywr sync --setup once first.\n",
+  skills: "Usage: anywr skills remove <name> [--yes]\n",
 };
 
 function version(): Promise<string> {
@@ -95,7 +104,16 @@ async function resolveServer(e: Env, opt: { server?: string | undefined }, linke
 
 const tryFindLinked = (cwd: string) => findLinked(cwd).catch(() => null);
 
-type Opts = { json?: boolean | undefined; server?: string | undefined; token?: string | undefined; create?: string | undefined; help?: boolean | undefined };
+type Opts = {
+  json?: boolean | undefined;
+  server?: string | undefined;
+  token?: string | undefined;
+  create?: string | undefined;
+  help?: boolean | undefined;
+  yes?: boolean | undefined;
+  quiet?: boolean | undefined;
+  setup?: boolean | undefined;
+};
 
 function parse(args: string[]): { positionals: string[]; values: Opts } {
   try {
@@ -109,6 +127,9 @@ function parse(args: string[]): { positionals: string[]; values: Opts } {
         token: { type: "string" },
         create: { type: "string" },
         help: { type: "boolean", short: "h" },
+        yes: { type: "boolean", short: "y" },
+        quiet: { type: "boolean" },
+        setup: { type: "boolean" },
       },
     });
     return { positionals: r.positionals, values: r.values };
@@ -293,6 +314,10 @@ export async function main(argv: string[], e: Env): Promise<number> {
         return await syncCommand(cmd, values, e);
       case "status":
         return await statusCommand(values, e);
+      case "sync":
+        return await syncAll(values, e);
+      case "skills":
+        return await skillsCommand(positionals, values, e);
       default:
         throw new CliError(`Unknown command "${cmd}". Try: anywr --help`, 2);
     }

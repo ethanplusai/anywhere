@@ -83,9 +83,11 @@ async function readSkill(name: string, dir: string): Promise<SkillFile[]> {
   return files;
 }
 
-/** Every skill in the given folders, merged by name. */
-export async function discover(dirs: { key: string; dir: string }[]): Promise<Discovered> {
-  const copies = new Map<string, { where: string; real: string; files: SkillFile[]; digest: string }[]>();
+export type Copy = { where: string; real: string; files: SkillFile[]; digest: string };
+
+/** Every copy of every skill in the given folders, by name; a symlink and its target are one copy. */
+export async function collect(dirs: { key: string; dir: string }[]): Promise<{ copies: Map<string, Copy[]>; cannot: Cannot[] }> {
+  const copies = new Map<string, Copy[]>();
   const cannot: Cannot[] = [];
   const seenReal = new Set<string>();
   for (const { dir } of dirs) {
@@ -106,7 +108,7 @@ export async function discover(dirs: { key: string; dir: string }[]): Promise<Di
       } catch {
         continue; // not a skill folder, or a broken link
       }
-      if (seenReal.has(real)) continue; // a symlink to a folder already read
+      if (seenReal.has(real)) continue;
       seenReal.add(real);
       try {
         const files = await readSkill(name, real);
@@ -119,10 +121,16 @@ export async function discover(dirs: { key: string; dir: string }[]): Promise<Di
       }
     }
   }
+  for (const c of cannot) copies.delete(c.name);
+  return { copies, cannot };
+}
+
+/** Every skill in the given folders, merged by name. */
+export async function discover(dirs: { key: string; dir: string }[]): Promise<Discovered> {
+  const { copies, cannot } = await collect(dirs);
   const skills: LocalSkill[] = [];
   const disagree: Disagree[] = [];
   for (const [name, list] of [...copies].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (cannot.some((c) => c.name === name)) continue;
     if (new Set(list.map((c) => c.digest)).size > 1) {
       disagree.push({ name, copies: list.map((c) => ({ where: c.where, digest: c.digest })) });
       continue;

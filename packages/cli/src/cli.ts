@@ -1,5 +1,16 @@
 #!/usr/bin/env node
+import { createInterface } from "node:readline/promises";
 import { main } from "./main.js";
+
+/** A question on the terminal; only offered when there is one to answer it. */
+async function ask(prompt: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await rl.question(prompt);
+  } finally {
+    rl.close();
+  }
+}
 
 function readSecret(prompt: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -53,5 +64,6 @@ const code = await main(process.argv.slice(2), {
   stdout: (s) => void process.stdout.write(s),
   stderr: (s) => void process.stderr.write(s),
   readSecret,
+  ...(process.stdin.isTTY ? { ask } : {}),
 });
 process.exitCode = code;
