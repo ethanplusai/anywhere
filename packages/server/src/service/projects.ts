@@ -2,6 +2,7 @@ import type { Db } from "../db/db.js";
 import { newId, sha256Hex } from "../auth/crypto.js";
 import type { Layout } from "../content/layout.js";
 import { DEFAULT_LIMITS, type Limits } from "../config.js";
+import { assertTag, MAX_TAGS } from "../skills/bundle.js";
 import { AppError } from "./errors.js";
 import { describeSecrets, findSecrets } from "./secrets.js";
 import {
@@ -29,6 +30,8 @@ export interface Project {
   status: ProjectStatus;
   /** Code repositories that make up the project, each as "host/owner/name". */
   repos: string[];
+  /** Skill tags it uses: Library skills with any of them load where the project is open. */
+  skillTags: string[];
   updatedAt: string;
 }
 
@@ -39,6 +42,7 @@ export interface ProjectDetails {
   group?: unknown;
   status?: unknown;
   repos?: unknown;
+  skillTags?: unknown;
 }
 export interface PageMeta {
   path: string;
@@ -98,6 +102,7 @@ interface ProjectRow {
   group_name: string;
   status: string;
   repos: unknown;
+  skill_tags: unknown;
   updated_at: Date;
 }
 interface PageRow {
@@ -118,6 +123,7 @@ const toProject = (r: ProjectRow): Project => ({
   group: r.group_name ?? "",
   status: (PROJECT_STATUSES as readonly string[]).includes(r.status) ? (r.status as ProjectStatus) : "active",
   repos: repoList(r.repos),
+  skillTags: repoList(r.skill_tags),
   updatedAt: new Date(r.updated_at).toISOString(),
 });
 
@@ -139,7 +145,7 @@ const PAGE_META_COLS = "id, path, version, sha256, size, updated_at, deleted_at"
 const PAGE_COLS = `${PAGE_META_COLS}, content`;
 const MAX_NAME = 200;
 const MAX_DESCRIPTION = 1000;
-const PROJECT_COLS = "id, user_id, slug, name, description, group_name, status, repos, updated_at";
+const PROJECT_COLS = "id, user_id, slug, name, description, group_name, status, repos, skill_tags, updated_at";
 /** Bytes of each page read for get_project's first lines (audit D3). */
 const HEAD_BYTES = 1024;
 /** Characters of a page ts_headline looks at for a snippet (audit D4). */
@@ -168,7 +174,7 @@ function hasControl(s: string): boolean {
   return false;
 }
 
-type CheckedDetails = { name?: string; description?: string; group_name?: string; status?: ProjectStatus; repos?: string[] };
+type CheckedDetails = { name?: string; description?: string; group_name?: string; status?: ProjectStatus; repos?: string[]; skill_tags?: string[] };
 
 /**
  * Checks the optional details of a project and returns the database values for those given.
@@ -236,6 +242,13 @@ function checkDetails(d: ProjectDetails): CheckedDetails {
       if (!repos.includes(n)) repos.push(n);
     }
     out.repos = repos;
+  }
+  if (d.skillTags !== undefined) {
+    if (!Array.isArray(d.skillTags)) throw new AppError(422, "invalid_body", "skillTags must be a list of tags, such as web-design.");
+    for (const t of d.skillTags) assertTag(t);
+    const tags = [...new Set(d.skillTags as string[])].sort();
+    if (tags.length > MAX_TAGS) throw new AppError(422, "invalid_body", `A project can name at most ${MAX_TAGS} skill tags.`);
+    out.skill_tags = tags;
   }
   return out;
 }
@@ -451,12 +464,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const set = checkDetails(details);
       const cols = Object.keys(set) as (keyof CheckedDetails)[];
       if (!cols.length) {
-        throw new AppError(422, "invalid_body", "Give at least one of name, description, group, status or repos.");
+        throw new AppError(422, "invalid_body", "Give at least one of name, description, group, status, repos or skillTags.");
       }
       return db.transaction(async (tx) => {
         const row = await findProject(tx, userId, slug, true);
-        const values = cols.map((c) => (c === "repos" ? JSON.stringify(set[c]) : set[c]));
-        const assignments = cols.map((c, i) => `${c} = $${i + 2}${c === "repos" ? "::jsonb" : ""}`).join(", ");
+        const json = (c: string) => c === "repos" || c === "skill_tags";
+        const values = cols.map((c) => (json(c) ? JSON.stringify(set[c]) : set[c]));
+        const assignments = cols.map((c, i) => `${c} = $${i + 2}${json(c) ? "::jsonb" : ""}`).join(", ");
         const [fresh] = await tx.query<ProjectRow>(
           `UPDATE projects SET ${assignments}, updated_at = now() WHERE id = $1 RETURNING ${PROJECT_COLS}`,
           [row.id, ...values],

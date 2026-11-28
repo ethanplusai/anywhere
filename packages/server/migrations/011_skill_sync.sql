@@ -21,3 +21,6 @@ CREATE TABLE agent_file_versions (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, version)
 );
+
+-- The skill tags a project uses: Library skills with any of them load where the project is open.
+ALTER TABLE projects ADD COLUMN skill_tags jsonb NOT NULL DEFAULT '[]'::jsonb;

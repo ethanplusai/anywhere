@@ -82,6 +82,18 @@ describe("projects", () => {
   });
 });
 
+describe("project skill tags", () => {
+  it("skillTags are saved, deduped and refused when invalid", async () => {
+    await svc.createProject(me, { name: "Site" }, "web");
+    const p = await svc.updateProject(me, "site", { skillTags: ["web-design", "acme", "web-design"] });
+    expect(p.skillTags).toEqual(["acme", "web-design"]);
+    expect((await svc.listProjects(me))[0]!.skillTags).toEqual(["acme", "web-design"]);
+    await expect(svc.updateProject(me, "site", { skillTags: ["Web Design"] })).rejects.toMatchObject({ code: "invalid_body" });
+    await expect(svc.updateProject(me, "site", { skillTags: Array.from({ length: 11 }, (_, i) => `t${i}`) })).rejects.toMatchObject({ code: "invalid_body" });
+    await expect(svc.updateProject(me, "site", { skillTags: "web" })).rejects.toMatchObject({ code: "invalid_body" });
+  });
+});
+
 describe("pages", () => {
   beforeEach(async () => {
     await svc.createProject(me, { name: "P" });

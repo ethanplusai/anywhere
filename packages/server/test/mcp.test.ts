@@ -335,6 +335,37 @@ describe("panels a chat app can draw", () => {
   });
 });
 
+describe("a project's skills", () => {
+  const skill = (name: string, description: string) => [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: ${description}\n---\nDo it.\n` }];
+
+  it("get_project lists the library skills its tags name", async () => {
+    await call("create_project", { name: "Site" });
+    await call("update_project", { project: "site", skill_tags: ["web-design"] });
+    for (const [n, d] of [["hero", "Hero sections"], ["copy", "Page copy"], ["daily", "Every day"], ["old", "Retired"]] as const) {
+      await t.skills.save(t.user.id, n, skill(n, d), { baseVersion: 0, actor: "web" });
+      await t.skills.setTags(t.user.id, n, ["web-design"]);
+      if (n !== "daily") await t.skills.setMode(t.user.id, n, "library");
+    }
+    await t.skills.setEnabled(t.user.id, "old", false);
+    const line = "Skills for this project (load with get_skill): copy — Page copy; hero — Hero sections";
+    expect((await call("get_project", { project: "site" })).text).toContain(line);
+    expect((await call("resume", { project: "site" })).text).toContain(line);
+  });
+
+  it("says nothing about skills when the project names no tags", async () => {
+    await call("create_project", { name: "Plain" });
+    expect((await call("get_project", { project: "plain" })).text).not.toContain("Skills for this project");
+  });
+
+  it("update_project sets skill_tags", async () => {
+    await call("create_project", { name: "Site" });
+    const r = await call("update_project", { project: "site", skill_tags: ["web-design", "acme"] });
+    expect(r.isError).toBeFalsy();
+    const got = (await (await t.api("GET", "/projects/site")).json()) as { project: { skillTags: string[] } };
+    expect(got.project.skillTags).toEqual(["acme", "web-design"]);
+  });
+});
+
 describe("skill tools", () => {
   const skill = (name: string, description = "Ships it") => [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: ${description}\n---\nRun the deploy.\n` }];
 

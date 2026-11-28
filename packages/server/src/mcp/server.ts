@@ -371,16 +371,30 @@ export function buildMcpServer(
         group: z.string().max(80).optional().describe("The business or group it belongs to; an empty string removes it."),
         status: z.enum(["active", "paused", "archived"]).optional(),
         repos: z.array(z.string().max(300)).max(20).optional().describe("The full list of its repositories."),
+        skill_tags: z
+          .array(z.string().max(64))
+          .max(10)
+          .optional()
+          .describe("The skill tags it uses, such as web-design: the person's Library skills with any of them load where the project is open. Replaces the whole list."),
       },
       annotations: { ...WRITE, idempotentHint: true },
     },
-    async ({ project: slug, ...details }) =>
+    async ({ project: slug, skill_tags, ...rest }) =>
       attempt(async () => {
+        const details = { ...rest, ...(skill_tags !== undefined ? { skillTags: skill_tags } : {}) };
         const given = Object.fromEntries(Object.entries(details).filter(([, v]) => v !== undefined));
         const p = await service.updateProject(userId, slug, given);
         return `Updated ${p.slug}: ${projectLine(p)}`;
       }),
   );
+
+  /** The Library skills a project's tags name, as one line for get_project and resume; null when none. */
+  async function projectSkills(tags: string[]): Promise<string | null> {
+    if (!options.skills || !tags.length) return null;
+    const found = await options.skills.served(userId, { mode: "library", tags });
+    if (!found.length) return null;
+    return `Skills for this project (load with get_skill): ${found.map((b) => `${b.name} \u2014 ${b.frontmatter.description}`).join("; ")}`;
+  }
 
   server.registerTool(
     "get_project",
@@ -402,6 +416,8 @@ export function buildMcpServer(
           asData("first line of each page", pages.map((x) => `- ${pageHeader(x)}: ${x.firstLine || "(empty)"}`).join("\n")),
         ];
         if (overview) lines.push("", `overview.md (version ${overview.version}):`, "", asData(`overview.md version ${overview.version}`, overview.content));
+        const skillsLine = await projectSkills(p.skillTags);
+        if (skillsLine) lines.push("", skillsLine);
         return lines.join("\n");
       }),
   );
@@ -424,6 +440,7 @@ export function buildMcpServer(
           asData(`briefing for ${b.project.slug}`, `${b.project.name}${b.project.description ? `. ${b.project.description}` : ""}\n\n${excerpt}`),
           "",
           guidance,
+          ...(await projectSkills(b.project.skillTags).then((l) => (l ? ["", l] : []))),
         ].join("\n");
       }),
   );
