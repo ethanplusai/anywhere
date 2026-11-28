@@ -152,7 +152,9 @@ export function createApp(options: AppOptions) {
     // The editor posts a whole page as a form, and form encoding can triple its size, so the two
     // routes that save one take up to a full page; every other form stays small.
     const savesPage = c.req.method === "POST" && /^\/projects\/[^/]+\/(?:edit\/|new-page$)/.test(c.req.path);
-    const maxSize = savesPage ? 3 * MAX_PAGE_BYTES + 16 * 1024 : 64 * 1024;
+    // A skill or the main agent file saved in the browser can be larger than a page.
+    const savesSkill = c.req.method === "POST" && /^\/(?:skills\/new|skills\/[^/]+\/edit|instructions\/edit)$/.test(c.req.path);
+    const maxSize = savesSkill ? 3 * 1024 * 1024 + 16 * 1024 : savesPage ? 3 * MAX_PAGE_BYTES + 16 * 1024 : 64 * 1024;
     return bodyLimit({ maxSize, onError: (cc) => cc.text("Request too large", 413) })(c, next);
   });
 
