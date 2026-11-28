@@ -29,6 +29,11 @@ export type SkillSyncCtx = {
   ask?: (question: string) => Promise<string>;
   /** Answer yes to every question. */
   yes: boolean;
+  /**
+   * Only skills that were synced here before or that Anywhere wants here; any other folder is the
+   * folder's own (a repository's committed skills) and is never read or uploaded.
+   */
+  onlyKnown?: boolean;
   now: () => Date;
 };
 
@@ -61,7 +66,6 @@ export async function syncSkills(ctx: SkillSyncCtx): Promise<SkillSyncResult> {
   const first = Object.keys(ctx.record).length === 0;
   const remote = new Map((await ctx.api.listSkills()).map((s) => [s.name, s]));
   const { copies, cannot } = await collect(ctx.dirs);
-  for (const c of cannot) result.cannot.push({ name: c.name, reason: c.reason });
   const conflictPath = (name: string) => join(conflictsDir(ctx.env), "skills", name);
   let backup: string | null = null;
 
@@ -148,7 +152,9 @@ export async function syncSkills(ctx: SkillSyncCtx): Promise<SkillSyncResult> {
   }
 
   const firstUploads: { name: string; local: Copy }[] = [];
-  const names = new Set([...Object.keys(ctx.record), ...copies.keys(), ...[...remote.values()].filter(ctx.wanted).map((s) => s.name)]);
+  const known = [...Object.keys(ctx.record), ...[...remote.values()].filter(ctx.wanted).map((s) => s.name)];
+  const names = new Set(ctx.onlyKnown ? known : [...known, ...copies.keys()]);
+  for (const c of cannot) if (!ctx.onlyKnown || names.has(c.name)) result.cannot.push({ name: c.name, reason: c.reason });
 
   for (const name of [...names].sort()) {
     if (cannot.some((c) => c.name === name)) continue;
@@ -164,6 +170,10 @@ export async function syncSkills(ctx: SkillSyncCtx): Promise<SkillSyncResult> {
     }
 
     if (!B) {
+      if (ctx.onlyKnown && local.length) {
+        result.cannot.push({ name, reason: `this folder already has its own ${name} skill, so the one from Anywhere isn't written here.` });
+        continue;
+      }
       if (!local.length) {
         if (R && wanted) {
           const got = await ctx.api.getSkill(name);

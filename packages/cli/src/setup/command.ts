@@ -3,6 +3,7 @@ import { tokenFor } from "../config.js";
 import { CliError } from "../errors.js";
 import { syncInstructions, type InstructionsResult } from "./instructions-sync.js";
 import { skillDirs } from "./locations.js";
+import { renderProject, syncProject } from "./project-sync.js";
 import { syncSkills, type SkillSyncResult } from "./skills-sync.js";
 import { readState, writeState, type SyncState } from "./state.js";
 
@@ -13,6 +14,7 @@ import { readState, writeState, type SyncState } from "./state.js";
  */
 
 export type SyncEnv = {
+  cwd: string;
   env: NodeJS.ProcessEnv;
   stdout: (s: string) => void;
   stderr: (s: string) => void;
@@ -90,7 +92,15 @@ export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
     const ins = await syncInstructions({ api, env: e.env, state, ...(e.ask && !quiet ? { ask: e.ask } : {}), yes: o.yes === true, now });
     await writeState(e.env, state);
     reportInstructions(ins, e, quiet);
-    return quiet ? 0 : r.conflicts.length || ins.action === "conflict" ? 1 : 0;
+    const proj = await syncProject({ cwd: e.cwd, env: e.env, state, ...(api.signal ? { signal: api.signal } : {}), ...(e.sleep ? { sleep: e.sleep } : {}), now });
+    let projectProblems = 0;
+    if (proj) {
+      const out = renderProject(proj);
+      if (!quiet) e.stdout(out.out);
+      if (out.err) (quiet ? e.stdout : e.stderr)(out.err);
+      projectProblems = proj.skills.conflicts.length + proj.pages.reduce((n, p) => n + p.conflicts.length + p.errors.length, 0);
+    }
+    return quiet ? 0 : r.conflicts.length || ins.action === "conflict" || projectProblems ? 1 : 0;
   } catch (err) {
     if (quiet) return 0; // offline, slow or signed out: the agent uses what is on disk
     throw err;
