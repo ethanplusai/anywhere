@@ -242,8 +242,9 @@ export function createSkillService(db: Db, limits: Limits) {
         }
         if (row.published_version === null || opts.baseVersion !== row.published_version) {
           const now = row.published_version ?? 0;
+          const shown = await summarize(tx, row);
           throw new AppError(409, "version_conflict", opts.baseVersion === 0 ? `A skill called "${name}" already exists.` : `Skill "${name}" has changed: it is now at version ${now}.`, {
-            skill: { version: now },
+            current: { version: now, digest: shown.digest },
           });
         }
         const version = row.latest_version + 1;

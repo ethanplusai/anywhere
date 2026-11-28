@@ -9,6 +9,7 @@ import { mcpHandler } from "./mcp/routes.js";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { MAX_BODY_BYTES, MAX_PAGE_BYTES } from "./service/validate.js";
+import { SKILL_LIMITS } from "./skills/bundle.js";
 import { oauthRoutes } from "./oauth/routes.js";
 import { webRoutes } from "./web/routes.js";
 import { createService } from "./service/projects.js";
@@ -136,14 +137,15 @@ export function createApp(options: AppOptions) {
   // Body caps, enforced while streaming (chunked bodies included), before anything buffers a body.
   // /api/v1 follows docs/api.md (1 MiB, 422 too_large). /mcp allows JSON escaping of a 256 KiB page.
   // OAuth and web forms are small, and most of them need no sign-in.
-  app.use(
-    "/api/*",
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) =>
-        c.json({ error: { code: "too_large", message: `Request bodies are limited to ${MAX_BODY_BYTES} bytes.` } }, 422),
-    }),
-  );
+  // Saving a whole skill (anywr sync) takes up to a skill's 4 MiB, plus JSON escaping.
+  const SKILL_PUT = /^\/api\/v1\/skills\/[^/]+$/;
+  app.use("/api/*", async (c, next) => {
+    const maxSize = c.req.method === "PUT" && SKILL_PUT.test(c.req.path) ? SKILL_LIMITS.maxBundleBytes + 2 * 1024 * 1024 : MAX_BODY_BYTES;
+    return bodyLimit({
+      maxSize,
+      onError: (cc) => cc.json({ error: { code: "too_large", message: `Request bodies are limited to ${maxSize} bytes.` } }, 422),
+    })(c, next);
+  });
   app.use("/mcp", bodyLimit({ maxSize: 2 * MAX_BODY_BYTES, onError: (c) => c.json({ error: "too_large" }, 413) }));
   app.use("*", async (c, next) => {
     if (c.req.path === "/mcp" || c.req.path.startsWith("/api/")) return next();

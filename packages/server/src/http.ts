@@ -12,18 +12,18 @@ export function errorResponse(c: Context, err: AppError): Response {
   return c.json(body, err.status, headers);
 }
 
-/** Reads the raw body with the 1 MiB cap from docs/api.md. */
-export async function readBody(c: Context): Promise<string> {
+/** Reads the raw body with the 1 MiB cap from docs/api.md, or a larger cap a route names. */
+export async function readBody(c: Context, maxBytes = MAX_BODY_BYTES): Promise<string> {
   const declared = Number(c.req.header("content-length") ?? 0);
-  if (declared > MAX_BODY_BYTES) throw tooLarge();
+  if (declared > maxBytes) throw tooLarge(maxBytes);
   const buf = Buffer.from(await c.req.arrayBuffer());
-  if (buf.length > MAX_BODY_BYTES) throw tooLarge();
+  if (buf.length > maxBytes) throw tooLarge(maxBytes);
   return buf.toString("utf8");
 }
 
 /** Parses a JSON object body; anything else is 422 invalid_body. */
-export async function readJsonObject(c: Context): Promise<Record<string, unknown>> {
-  const text = await readBody(c);
+export async function readJsonObject(c: Context, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+  const text = await readBody(c, maxBytes);
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -36,8 +36,8 @@ export async function readJsonObject(c: Context): Promise<Record<string, unknown
   return value as Record<string, unknown>;
 }
 
-function tooLarge(): AppError {
-  return new AppError(422, "too_large", `Request bodies are limited to ${MAX_BODY_BYTES} bytes.`);
+function tooLarge(maxBytes: number): AppError {
+  return new AppError(422, "too_large", `Request bodies are limited to ${maxBytes} bytes.`);
 }
 
 export interface ClientIpConfig {

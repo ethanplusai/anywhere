@@ -231,3 +231,75 @@ describe("rate limiting", () => {
     }
   });
 });
+
+describe("skills and the main agent file", () => {
+  const md = (name: string, body = "Do it.") => `---\nname: ${name}\ndescription: Ships it\n---\n${body}\n`;
+
+  it("GET /skills lists published skills with mode, tags, digest and file digests", async () => {
+    await t.skills.save(t.user.id, "deploy", [{ path: "SKILL.md", content: md("deploy") }, { path: "run.sh", content: "echo\n" }], { baseVersion: 0, actor: "web" });
+    await t.skills.setTags(t.user.id, "deploy", ["ops"]);
+    await t.skills.propose(t.user.id, "idea", [{ path: "SKILL.md", content: md("idea") }], "app:x");
+    const res = await t.api("GET", "/skills");
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body.skills).toHaveLength(1);
+    expect(body.skills[0]).toMatchObject({ name: "deploy", mode: "always", tags: ["ops"], enabled: true, publishedVersion: 1 });
+    expect(body.skills[0].digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.skills[0].files.map((f: { path: string }) => f.path)).toEqual(["SKILL.md", "run.sh"]);
+    expect(Object.keys(body.skills[0].files[0]).sort()).toEqual(["path", "sha256", "size"]);
+  });
+
+  it("GET /skills/:name returns the files", async () => {
+    await t.skills.save(t.user.id, "deploy", [{ path: "SKILL.md", content: md("deploy") }], { baseVersion: 0, actor: "web" });
+    const body = await json(await t.api("GET", "/skills/deploy"));
+    expect(body.skill).toMatchObject({ name: "deploy", mode: "always", tags: [], version: 1, files: [{ path: "SKILL.md", content: md("deploy") }] });
+    await expectApiError(await t.api("GET", "/skills/nope"), 404, "not_found");
+  });
+
+  it("PUT /skills/:name creates with base 0 and saves from the published version", async () => {
+    const put = (body: string, baseVersion: number) => t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy", body) }], baseVersion });
+    const c = await json(await put("one", 0));
+    expect(c.skill).toMatchObject({ name: "deploy", publishedVersion: 1 });
+    expect((await json(await put("two", 1))).skill.publishedVersion).toBe(2);
+  });
+
+  it("PUT /skills with a stale base answers 409 with the current version and digest", async () => {
+    await t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy") }], baseVersion: 0 });
+    await t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy", "two") }], baseVersion: 1 });
+    const res = await t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy", "three") }], baseVersion: 1 });
+    expect(res.status).toBe(409);
+    const body = await json(res);
+    expect(body.error.code).toBe("version_conflict");
+    expect(body.current.version).toBe(2);
+    expect(body.current.digest).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("PUT /skills takes a skill bigger than the usual 1 MiB body", async () => {
+    const big = Array.from({ length: 3 }, (_, i) => ({ path: `ref${i}.md`, content: "x".repeat(500000) }));
+    const res = await t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy") }, ...big], baseVersion: 0 });
+    expect(res.status).toBe(200);
+  });
+
+  it("DELETE /skills/:name removes it", async () => {
+    await t.api("PUT", "/skills/deploy", { files: [{ path: "SKILL.md", content: md("deploy") }], baseVersion: 0 });
+    expect((await json(await t.api("DELETE", "/skills/deploy"))).deleted).toBe(true);
+    await expectApiError(await t.api("GET", "/skills/deploy"), 404, "not_found");
+  });
+
+  it("GET and PUT /instructions, with a conflict carrying the current text", async () => {
+    expect((await json(await t.api("GET", "/instructions"))).instructions).toBeNull();
+    const s = await json(await t.api("PUT", "/instructions", { content: "# Rules\n", baseVersion: 0 }));
+    expect(s.instructions).toMatchObject({ version: 1 });
+    expect(s.instructions.sha256).toBe(createHash("sha256").update("# Rules\n").digest("hex"));
+    expect((await json(await t.api("GET", "/instructions"))).instructions).toMatchObject({ version: 1, content: "# Rules\n" });
+    const res = await t.api("PUT", "/instructions", { content: "other", baseVersion: 0 });
+    expect(res.status).toBe(409);
+    expect((await json(res)).current).toMatchObject({ version: 1, content: "# Rules\n" });
+  });
+
+  it("PATCH /projects/:slug sets skillTags", async () => {
+    await t.api("POST", "/projects", { name: "Site" });
+    const body = await json(await t.api("PATCH", "/projects/site", { skillTags: ["web-design"] }));
+    expect(body.project.skillTags).toEqual(["web-design"]);
+  });
+});
