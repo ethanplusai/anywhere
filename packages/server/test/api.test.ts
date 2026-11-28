@@ -54,6 +54,7 @@ describe("projects", () => {
       group: "",
       status: "active",
       repos: [],
+      skillTags: [],
       updatedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     });
     expect(created.pages).toHaveLength(8);
