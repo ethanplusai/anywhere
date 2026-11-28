@@ -12,7 +12,8 @@ export type ErrorCode =
   | "email_taken"
   | "forbidden"
   | "quota_exceeded"
-  | "contains_secret";
+  | "contains_secret"
+  | "invalid_skill";
 
 /** An error the HTTP API, MCP tools and web pages all know how to present. */
 export class AppError extends Error {

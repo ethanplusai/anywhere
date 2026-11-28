@@ -21,7 +21,8 @@ export type EventKind =
   | "email_changed"
   | "signed_out_everywhere"
   | "session_ended"
-  | "export";
+  | "export"
+  | "skill_published";
 
 export interface RequestPlace {
   device: string;
@@ -127,5 +128,7 @@ export function eventLabel(e: Pick<SecurityEvent, "kind" | "detail">): string {
       return `Signed out a browser${d ? ` (${d})` : ""}`;
     case "export":
       return "Downloaded all projects";
+    case "skill_published":
+      return `Published skill “${d}”`;
   }
 }

@@ -222,6 +222,7 @@ export function renderDiff(ops: Op[], context = 3): HtmlEscapedString {
 
 const NAV = [
   ["/projects", "Projects"],
+  ["/skills", "Skills"],
   ["/connect", "Connect"],
   ["/account", "Settings"],
 ] as const;

@@ -254,6 +254,22 @@ describe("downloading everything", () => {
     expect(files.some((f) => /^anywhere-\d{4}-\d{2}-\d{2}\/alpha\/overview\.md$/.test(f))).toBe(true);
     expect(files.some((f) => /\/beta\/plan\.md$/.test(f))).toBe(true);
   });
+
+  it("includes the person's skills, apart from any project's folder", async () => {
+    t = await makeTestApp();
+    await t.api("POST", "/projects", { name: "Skills" });
+    const content = "---\nname: deploy\ndescription: Ships it\n---\nRun the deploy.\n";
+    await t.skills.save(t.user.id, "deploy", [{ path: "SKILL.md", content }, { path: "scripts/run.sh", content: "echo hi\n" }], { baseVersion: 0, actor: "web" });
+    await t.skills.propose(t.user.id, "idea", [{ path: "SKILL.md", content: "---\nname: idea\ndescription: Maybe\n---\nx\n" }], "app:Claude");
+    const cookie = await signIn(t);
+    const res = await t.fetch("/account/export.zip", { headers: { cookie } });
+    const zip = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    const name = (suffix: string) => Object.keys(zip).find((f) => f.endsWith(suffix));
+    expect(Buffer.from(zip[name("/_skills/deploy/SKILL.md")!]!).toString("utf8")).toBe(content);
+    expect(name("/_skills/deploy/scripts/run.sh")).toBeDefined();
+    expect(name("/_skills/idea/SKILL.md")).toBeDefined();
+    expect(name("/skills/overview.md")).toBeDefined();
+  });
 });
 
 // ---------- mail ----------
