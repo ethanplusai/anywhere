@@ -87,24 +87,7 @@ export function apiRoutes(deps: Deps): Hono<Env> {
 
   // ---- The person's skills and main agent file, for anywr sync ----
 
-  api.get("/skills", async (c) => {
-    const userId = c.get("userId");
-    const out = [];
-    for (const s of await deps.skills.list(userId)) {
-      if (s.publishedVersion === null) continue; // a proposal never published reaches no disk
-      const d = await deps.skills.get(userId, s.name);
-      out.push({
-        name: s.name,
-        mode: s.mode,
-        tags: s.tags,
-        enabled: s.state === "on",
-        publishedVersion: s.publishedVersion,
-        digest: s.digest,
-        files: d.bundle.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })),
-      });
-    }
-    return c.json({ skills: out });
-  });
+  api.get("/skills", async (c) => c.json({ skills: await deps.skills.syncList(c.get("userId")) }));
 
   api.get("/skills/:name", async (c) => {
     const d = await deps.skills.get(c.get("userId"), c.req.param("name"));

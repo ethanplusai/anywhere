@@ -110,6 +110,14 @@ describe("discover", () => {
     expect(why.nul).toContain("data.txt");
   });
 
+  it("a file that isn't UTF-8 can't sync and is left untouched", async () => {
+    put(".claude/skills/latin/SKILL.md", md("latin"));
+    put(".claude/skills/latin/data.csv", Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    const r = await discover(dirs());
+    expect(r.skills).toEqual([]);
+    expect(r.cannot[0]!.reason).toContain("UTF-8");
+  });
+
   it("lists My_Skill under cannot", async () => {
     put(".claude/skills/My_Skill/SKILL.md", md("My_Skill"));
     const r = await discover(dirs());

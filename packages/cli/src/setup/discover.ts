@@ -1,4 +1,5 @@
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { sep } from "node:path";
 import { join } from "node:path";
 import { bundleDigest } from "./digest.js";
 
@@ -33,11 +34,20 @@ async function walk(root: string, rel: string, out: string[]): Promise<void> {
   for (const e of await readdir(join(root, rel), { withFileTypes: true })) {
     if (e.name.startsWith(".")) continue; // marker files such as .SOURCE stay on disk
     const r = rel ? `${rel}/${e.name}` : e.name;
-    const s = await stat(join(root, r));
-    if (s.isDirectory()) await walk(root, r, out);
-    else if (s.isFile()) out.push(r);
+    const l = await lstat(join(root, r));
+    if (l.isSymbolicLink()) {
+      // A linked file is read through its link; a linked folder could loop or lead anywhere.
+      const s = await stat(join(root, r)).catch(() => null);
+      if (!s) throw new Refused(`${r} is a link that leads nowhere.`);
+      if (s.isDirectory()) throw new Refused(`${r} is a link to a folder, which a skill can't hold.`);
+      out.push(r);
+    } else if (l.isDirectory()) await walk(root, r, out);
+    else if (l.isFile()) out.push(r);
   }
 }
+
+/** Whether path is root itself or inside it. */
+export const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
 /** The top-level name: and description: of a SKILL.md. */
 function frontmatter(text: string): { name?: string; description?: string } {
@@ -72,9 +82,11 @@ async function readSkill(name: string, dir: string): Promise<SkillFile[]> {
     if (!TEXT_TYPES.includes(ext)) throw new Refused(`${p} is a file type skills can't hold (only text files are synced).`);
     const bytes = await readFile(join(dir, p));
     if (bytes.includes(0)) throw new Refused(`${p} is not a text file.`);
+    const text = bytes.toString("utf8");
+    if (!Buffer.from(text, "utf8").equals(bytes)) throw new Refused(`${p} isn't UTF-8 text, so syncing it would change its characters.`);
     if (bytes.length > LIMITS.maxFileBytes) throw new Refused(`${p} is ${bytes.length} bytes; files are limited to ${LIMITS.maxFileBytes}.`);
     total += bytes.length;
-    files.push({ path: p, content: bytes.toString("utf8") });
+    files.push({ path: p, content: text });
   }
   if (total > LIMITS.maxBundleBytes) throw new Refused(`it is ${total} bytes in all; a skill is limited to ${LIMITS.maxBundleBytes}.`);
   const fm = frontmatter(files.find((f) => f.path === "SKILL.md")!.content);
@@ -90,6 +102,8 @@ export async function collect(dirs: { key: string; dir: string }[]): Promise<{ c
   const copies = new Map<string, Copy[]>();
   const cannot: Cannot[] = [];
   const seenReal = new Set<string>();
+  // A link may point anywhere; only folders inside the synced folders are ever read or written.
+  const roots = (await Promise.all(dirs.map((d) => realpath(d.dir).catch(() => null)))).filter((r): r is string => r !== null);
   for (const { dir } of dirs) {
     let entries: string[];
     try {
@@ -110,14 +124,19 @@ export async function collect(dirs: { key: string; dir: string }[]): Promise<{ c
       }
       if (seenReal.has(real)) continue;
       seenReal.add(real);
+      if (!roots.some((r) => inside(real, r))) {
+        if (!cannot.some((c) => c.name === name)) cannot.push({ name, where, reason: `${where} is a link to a folder outside your skills folders, so it is left alone.` });
+        continue;
+      }
       try {
         const files = await readSkill(name, real);
         const list = copies.get(name) ?? [];
         list.push({ where, real, files, digest: bundleDigest(files) });
         copies.set(name, list);
       } catch (err) {
-        if (!(err instanceof Refused)) throw err;
-        if (!cannot.some((c) => c.name === name)) cannot.push({ name, where, reason: err.message });
+        // One unreadable skill never stops the others.
+        const reason = err instanceof Refused ? err.message : `it couldn't be read (${(err as Error).message}).`;
+        if (!cannot.some((c) => c.name === name)) cannot.push({ name, where, reason });
       }
     }
   }

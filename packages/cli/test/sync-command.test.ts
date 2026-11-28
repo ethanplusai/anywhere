@@ -73,6 +73,29 @@ describe("anywr sync", () => {
   });
 });
 
+describe("a main agent file the server refuses", () => {
+  it("is reported, and the skills still sync", async () => {
+    await setUp();
+    writeFileSync(join(w.root, ".claude/CLAUDE.md"), "token SECRET\n");
+    put("deploy");
+    const r = await w.run(["sync", "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Can't sync your main agent file");
+    expect(w.server.skills.has("deploy")).toBe(true);
+  });
+
+  it("differing agent files with --yes are reported, not fatal", async () => {
+    await setUp();
+    mkdirSync(join(w.root, ".codex"), { recursive: true });
+    writeFileSync(join(w.root, ".claude/CLAUDE.md"), "a\n");
+    writeFileSync(join(w.root, ".codex/AGENTS.md"), "b\n");
+    put("deploy");
+    const r = await w.run(["sync", "--yes"]);
+    expect(r.err).toContain("Your agent files differ");
+    expect(w.server.skills.has("deploy")).toBe(true);
+  });
+});
+
 describe("help", () => {
   it("lists sync and skills remove, and explains sync", async () => {
     const top = await w.run(["--help"]);

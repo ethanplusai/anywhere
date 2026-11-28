@@ -207,6 +207,21 @@ export function createSkillService(db: Db, limits: Limits) {
         .filter((b) => (opts.mode ? b.mode === opts.mode : true) && (opts.tags ? b.tags.some((t) => opts.tags!.includes(t)) : true));
     },
 
+    /** Every published skill with its files' sizes and digests, in one query (for anywr sync). */
+    async syncList(userId: string): Promise<{ name: string; mode: SkillMode; tags: string[]; enabled: boolean; publishedVersion: number; digest: string; files: { path: string; size: number; sha256: string }[] }[]> {
+      const rows = await db.query<{ name: string; mode: SkillMode; tags: unknown; enabled: boolean; published_version: number; files: SkillFileInput[] | string }>(
+        `SELECT s.name, s.mode, s.tags, s.enabled, s.published_version, v.files FROM skills s
+           JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.published_version
+          WHERE s.user_id = $1 ORDER BY s.name`,
+        [userId],
+      );
+      return rows.map((r) => {
+        const files = typeof r.files === "string" ? (JSON.parse(r.files) as SkillFileInput[]) : r.files;
+        const b = storedBundle(r.name, files);
+        return { name: r.name, mode: r.mode, tags: tagList(r.tags), enabled: r.enabled, publishedVersion: r.published_version, digest: bundleDigest(files), files: b.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 })) };
+      });
+    },
+
     async setMode(userId: string, name: string, mode: SkillMode): Promise<void> {
       if (!SKILL_MODES.includes(mode)) throw new AppError(422, "invalid_body", `mode must be one of ${SKILL_MODES.join(", ")}.`);
       const row = await mustFind(db, userId, name);

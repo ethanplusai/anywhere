@@ -67,7 +67,7 @@ describe("first sync", () => {
     const r = await syncSkills(ctx());
     expect(r.uploaded).toEqual(["deploy"]);
     expect(server.skills.get("deploy")!.version).toBe(1);
-    expect(record.deploy).toEqual({ version: 1, digest: bundleDigest(files("deploy")) });
+    expect(record.deploy).toMatchObject({ version: 1, digest: bundleDigest(files("deploy")) });
     expect(read(agents(), "deploy")).toBe(md("deploy")); // copied to the other agent's folder
   });
 
@@ -116,11 +116,11 @@ describe("first sync", () => {
     expect(r.conflicts[0]!.path.startsWith(join(cfg(), "conflicts", "skills"))).toBe(true);
   });
 
-  it("two different local copies are a conflict, not an upload", async () => {
+  it("two different local copies are reported, not uploaded", async () => {
     put(claude(), "deploy", "one");
     put(agents(), "deploy", "two");
     const r = await syncSkills(ctx());
-    expect(r.conflicts.map((c) => c.name)).toEqual(["deploy"]);
+    expect(r.disagree.map((c) => c.name)).toEqual(["deploy"]);
     expect(server.skills.size).toBe(0);
   });
 });
@@ -201,11 +201,11 @@ describe("after the first sync", () => {
     expect(record.deploy!.version).toBe(2);
   });
 
-  it("changed in two folders differently is a conflict", async () => {
+  it("changed in two folders differently is reported as differing", async () => {
     await synced();
     put(claude(), "deploy", "one");
     put(agents(), "deploy", "two");
-    expect((await syncSkills(ctx())).conflicts.map((c) => c.name)).toEqual(["deploy"]);
+    expect((await syncSkills(ctx())).disagree.map((c) => c.name)).toEqual(["deploy"]);
     expect(server.skills.get("deploy")!.version).toBe(1);
   });
 
@@ -296,3 +296,99 @@ describe("what can't sync", () => {
   });
 });
 
+
+describe("never touches what it doesn't own (review)", () => {
+  it("a folder with the same name but no SKILL.md is left alone", async () => {
+    server.setSkill("review", files("review"));
+    mkdirSync(join(claude(), "review"), { recursive: true });
+    writeFileSync(join(claude(), "review", "notes.md"), "work in progress");
+    const r = await syncSkills(ctx());
+    expect(readFileSync(join(claude(), "review", "notes.md"), "utf8")).toBe("work in progress");
+    expect(existsSync(join(claude(), "review", "SKILL.md"))).toBe(false);
+    expect(r.cannot.map((c) => c.name)).toContain("review");
+  });
+
+  it("a link to a folder outside the skills folders is not synced", async () => {
+    const outside = join(home, "Projects", "x");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "SKILL.md"), md("x"));
+    mkdirSync(claude(), { recursive: true });
+    symlinkSync(outside, join(claude(), "x"));
+    const r = await syncSkills(ctx());
+    expect(server.skills.has("x")).toBe(false);
+    expect(r.cannot.map((c) => c.name)).toContain("x");
+  });
+
+  it("a link to a folder outside the skills folders is never removed", async () => {
+    const outside = join(home, "Projects", "x");
+    mkdirSync(join(outside, ".git"), { recursive: true });
+    writeFileSync(join(outside, "SKILL.md"), md("x"));
+    mkdirSync(claude(), { recursive: true });
+    symlinkSync(outside, join(claude(), "x"));
+    record.x = { version: 1, digest: bundleDigest(files("x")) }; // as a cloned link file could claim
+    await syncSkills(ctx());
+    expect(existsSync(join(outside, ".git"))).toBe(true);
+    expect(existsSync(join(outside, "SKILL.md"))).toBe(true);
+  });
+
+  it("two different local copies are reported as differing, not as Anywhere's copy", async () => {
+    put(claude(), "deploy", "one");
+    put(agents(), "deploy", "two");
+    const r = await syncSkills(ctx());
+    expect(r.conflicts).toEqual([]);
+    expect(r.disagree.map((d) => d.name)).toEqual(["deploy"]);
+    expect(r.disagree[0]!.paths.sort()).toEqual([join(agents(), "deploy"), join(claude(), "deploy")]);
+  });
+
+  it("asked which differing copy is right, it keeps that one and backs up the other", async () => {
+    put(claude(), "deploy", "one");
+    put(agents(), "deploy", "two");
+    const r = await syncSkills(ctx({ yes: false, ask: async (q) => (q.includes("Which copy") ? "2" : "y") }));
+    expect(r.disagree).toEqual([]);
+    expect(server.skills.get("deploy")!.files[0]!.content).toContain("two");
+    expect(read(claude(), "deploy")).toContain("two");
+    const stamp = readdirSync(join(cfg(), "backup"))[0]!;
+    expect(readdirSync(join(cfg(), "backup", stamp, "skills")).length).toBe(1);
+  });
+
+  it("a broken link inside a skill does not stop the others", async () => {
+    put(claude(), "broken");
+    symlinkSync("/does/not/exist.md", join(claude(), "broken", "x.md"));
+    put(claude(), "deploy");
+    const r = await syncSkills(ctx());
+    expect(r.uploaded).toEqual(["deploy"]);
+    expect(r.cannot.map((c) => c.name)).toContain("broken");
+  });
+
+  it("a local skill named like a proposal waiting for review is reported, not thrown", async () => {
+    server.proposals.add("foo");
+    put(claude(), "foo");
+    put(claude(), "deploy");
+    const r = await syncSkills(ctx());
+    expect(r.uploaded).toEqual(["deploy"]);
+    expect(r.cannot.map((c) => c.name)).toContain("foo");
+  });
+
+  it("a copy found in a folder synced for the first time is not taken as an edit", async () => {
+    server.setSkill("deploy", files("deploy"));
+    await syncSkills(ctx({ dirs: [{ key: "claude", dir: claude() }] }));
+    put(agents(), "deploy", "agents had its own");
+    const r = await syncSkills(ctx());
+    expect(r.uploaded).toEqual([]);
+    expect(server.skills.get("deploy")!.version).toBe(1);
+    expect(r.disagree.map((d) => d.name)).toEqual(["deploy"]);
+    expect(read(agents(), "deploy")).toContain("agents had its own");
+  });
+});
+
+describe("time limit", () => {
+  it("with a time limit set, a 429 is not waited out", async () => {
+    const slept: number[] = [];
+    const a = new Api(server.url, server.token, { sleep: async (ms) => void slept.push(ms) });
+    a.signal = AbortSignal.timeout(5000);
+    server.rateLimit = 1;
+    server.retryAfter = "30";
+    await expect(a.listSkills()).rejects.toThrow();
+    expect(slept).toEqual([]);
+  });
+});

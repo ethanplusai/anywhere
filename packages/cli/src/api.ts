@@ -67,7 +67,8 @@ export class Api {
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     let res = await this.once(method, path, body);
-    if (res.status === 429) {
+    // Under a time limit (the start-up step), a 429 is not waited out: the next run tries again.
+    if (res.status === 429 && !this.signal) {
       const wait = Math.min(Math.max(Number(res.headers.get("retry-after")) || 1, 0), 30);
       await res.arrayBuffer();
       await this.sleep(wait * 1000);

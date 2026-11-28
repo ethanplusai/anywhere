@@ -36,6 +36,8 @@ export class FakeServer {
   log: LoggedRequest[] = [];
   skills = new Map<string, SkillRec>();
   instructions: { version: number; content: string } | null = null;
+  /** Skills an agent proposed that were never published: not listed, 409 on create, 404 on read. */
+  proposals = new Set<string>();
   /** Never answer: for testing a slow server. */
   hang = false;
   /** Answer the next N requests with 429. */
@@ -156,6 +158,10 @@ export class FakeServer {
         return send(200, { skills });
       }
       const cur = name ? this.skills.get(name) : undefined;
+      if (name && this.proposals.has(name)) {
+        if (method === "PUT") return send(409, { error: { code: "version_conflict", message: `A skill called "${name}" already exists.` }, current: { version: 0, digest: "" } });
+        return err(404, "not_found", "No such skill.");
+      }
       if (name && method === "GET") {
         return cur ? send(200, { skill: { name, mode: cur.mode, tags: cur.tags, version: cur.version, digest: digestOf(cur.files), files: cur.files } }) : err(404, "not_found", "No such skill.");
       }
@@ -180,6 +186,7 @@ export class FakeServer {
       if (method === "PUT") {
         const b = body as { content?: string; baseVersion?: number };
         if (typeof b?.content !== "string" || !Number.isInteger(b.baseVersion)) return err(422, "invalid_body", "content and baseVersion required");
+        if (b.content.includes("SECRET")) return err(422, "contains_secret", "Your main agent file looks like it contains a secret.");
         if ((ins?.version ?? 0) !== b.baseVersion) {
           return send(409, { error: { code: "version_conflict", message: "Changed." }, current: ins ? { version: ins.version, content: ins.content, sha256: sha(ins.content) } : null });
         }

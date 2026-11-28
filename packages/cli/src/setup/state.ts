@@ -10,14 +10,16 @@ import { CliError } from "../errors.js";
  * server copy at that version is what the person merged against.
  */
 
-export type SkillRecord = Record<string, { version: number; digest: string; mergeBase?: number }>;
+/** `at`: the real folders the skill was last synced into; a copy found anywhere else is that folder's own. */
+export type SkillRecord = Record<string, { version: number; digest: string; mergeBase?: number; at?: string[] }>;
 
 export type SyncState = {
   server: string;
   /** Location key → synced. A key that is missing is synced. */
   locations: Record<string, boolean>;
   skills: SkillRecord;
-  instructions?: { version: number; sha256: string; mergeBase?: number };
+  /** `at`: the files last synced; `mergeFrom`: the file a conflict's merge is expected in. */
+  instructions?: { version: number; sha256: string; mergeBase?: number; at?: string[]; mergeFrom?: string };
   setupAt?: string;
 };
 

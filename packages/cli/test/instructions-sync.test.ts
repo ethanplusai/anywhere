@@ -125,10 +125,10 @@ describe("after the first sync", () => {
     expect(server.instructions!.content).toBe("merged\n");
   });
 
-  it("two files changed differently is a conflict", async () => {
+  it("two files changed differently are reported as differing", async () => {
     writeFileSync(path.claude(), "a\n");
     writeFileSync(path.codex(), "b\n");
-    expect((await syncInstructions(ctx())).action).toBe("conflict");
+    expect((await syncInstructions(ctx())).action).toBe("differ");
     expect(server.instructions!.version).toBe(1);
   });
 
@@ -152,5 +152,54 @@ describe("locations", () => {
     writeFileSync(path.claude(), "x\n");
     await syncInstructions(ctx());
     expect(existsSync(path.codex())).toBe(false);
+  });
+});
+
+describe("review fixes", () => {
+  it("a file in a newly synced location is backed up and replaced, not uploaded", async () => {
+    state.locations["GEMINI.md"] = false;
+    writeFileSync(path.claude(), "master\n");
+    await syncInstructions(ctx());
+    writeFileSync(path.gemini(), "gemini's own\n");
+    state.locations["GEMINI.md"] = true;
+    const r = await syncInstructions(ctx());
+    expect(r.action).not.toBe("uploaded");
+    expect(server.instructions).toEqual({ version: 1, content: "master\n" });
+    expect(read(path.gemini())).toBe("master\n");
+    const stamp = readdirSync(join(cfg(), "backup"))[0]!;
+    expect(read(join(cfg(), "backup", stamp, "gemini-GEMINI.md"))).toBe("gemini's own\n");
+  });
+
+  it("a conflict with differing local files resolves once merged into the named file", async () => {
+    server.setInstructions("C\n");
+    writeFileSync(path.claude(), "A\n");
+    writeFileSync(path.codex(), "B\n");
+    const r = await syncInstructions(ctx());
+    expect(r.action).toBe("conflict");
+    rmSync(r.conflictPath!);
+    const named = r.conflictPath!.includes("claude-") ? path.claude() : path.codex();
+    writeFileSync(named, "merged\n");
+    const done = await syncInstructions(ctx());
+    expect(done.action).toBe("uploaded");
+    expect(server.instructions!.content).toBe("merged\n");
+    expect(read(path.claude())).toBe("merged\n");
+    expect(read(path.codex())).toBe("merged\n");
+  });
+
+  it("two files edited differently with no change in Anywhere are reported as differing", async () => {
+    writeFileSync(path.claude(), "v1\n");
+    await syncInstructions(ctx());
+    writeFileSync(path.claude(), "a\n");
+    writeFileSync(path.codex(), "b\n");
+    const r = await syncInstructions(ctx());
+    expect(r.action).toBe("differ");
+    expect(server.instructions!.version).toBe(1);
+  });
+
+  it("a file that isn't UTF-8 is not synced", async () => {
+    writeFileSync(path.claude(), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    const r = await syncInstructions(ctx());
+    expect(r.action).toBe("cannot");
+    expect(server.instructions).toBeNull();
   });
 });

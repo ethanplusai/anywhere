@@ -1,4 +1,4 @@
-import { Api, type RemoteSkill } from "../api.js";
+import { Api, ApiError, type RemoteSkill } from "../api.js";
 import { tokenFor } from "../config.js";
 import { CliError } from "../errors.js";
 import { syncInstructions, type InstructionsResult } from "./instructions-sync.js";
@@ -49,6 +49,7 @@ function report(r: SkillSyncResult, e: SyncEnv, quiet: boolean): void {
   if (!quiet && !lines.length && !r.conflicts.length && !r.cannot.length) lines.push("Skills: everything is in step.");
   if (lines.length) e.stdout(lines.join("\n") + "\n");
   const problems: string[] = [];
+  for (const d of r.disagree) problems.push(`${d.name} differs between ${d.paths.join(" and ")}. Keep the copy you want in each place (or run anywr sync in a terminal to choose), then run anywr sync.`);
   for (const c of r.conflicts) problems.push(`Conflict: ${c.name} changed here and in Anywhere. Anywhere's copy is in ${c.path}. Merge what you want into your skill folder, delete that copy, then run anywr sync.`);
   if (!quiet) for (const c of r.cannot) problems.push(`Can't sync ${c.name}: ${c.reason}`);
   // In a session-start hook, stdout reaches the agent: a conflict is worth its attention.
@@ -56,15 +57,34 @@ function report(r: SkillSyncResult, e: SyncEnv, quiet: boolean): void {
 }
 
 function reportInstructions(r: InstructionsResult, e: SyncEnv, quiet: boolean): void {
+  const attention = quiet ? e.stdout : e.stderr;
+  for (const p of r.replaced ?? []) attention(`Replaced ${p} with your main agent file; its old text is in the backup folder.\n`);
   if (r.action === "conflict") {
-    (quiet ? e.stdout : e.stderr)(
-      `Conflict: your main agent file changed here and in Anywhere. Anywhere's copy is in ${r.conflictPath}. Merge what you want into your agent file, delete that copy, then run anywr sync.\n`,
-    );
+    attention(`Conflict: your main agent file changed here and in Anywhere. Anywhere's copy is in ${r.conflictPath}. Merge what you want into your agent file, delete that copy, then run anywr sync.\n`);
+    return;
+  }
+  if (r.action === "differ") {
+    attention(`Your agent files were edited differently (${(r.paths ?? []).join(", ")}). Make them the same, then run anywr sync.\n`);
+    return;
+  }
+  if (r.action === "cannot") {
+    attention(`Can't sync your main agent file: ${r.reason}\n`);
     return;
   }
   if (quiet) return;
   const text = { none: "Main agent file: in step.", uploaded: "Main agent file: uploaded, and copied to every agent here.", chose: "Main agent file: uploaded the one you chose; the others are in the backup folder.", written: "Main agent file: updated here from Anywhere." }[r.action];
   e.stdout(text + "\n");
+}
+
+/** The main file's sync, with anything the person must fix reported rather than stopping the run. */
+async function instructionsStep(run: () => Promise<InstructionsResult>): Promise<InstructionsResult> {
+  try {
+    return await run();
+  } catch (err) {
+    const refused = err instanceof CliError || (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429);
+    if (refused) return { action: "cannot", reason: (err as Error).message };
+    throw err;
+  }
 }
 
 export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
@@ -95,7 +115,7 @@ export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
     });
     await writeState(e.env, state);
     report(r, e, quiet);
-    const ins = await syncInstructions({ api, env: e.env, state, ...(e.ask && !quiet ? { ask: e.ask } : {}), yes: o.yes === true, now });
+    const ins = await instructionsStep(() => syncInstructions({ api, env: e.env, state, ...(e.ask && !quiet ? { ask: e.ask } : {}), yes: o.yes === true, now }));
     await writeState(e.env, state);
     reportInstructions(ins, e, quiet);
     const proj = await syncProject({ cwd: e.cwd, env: e.env, state, ...(api.signal ? { signal: api.signal } : {}), ...(e.sleep ? { sleep: e.sleep } : {}), now });
@@ -104,9 +124,10 @@ export async function syncCommand(o: SyncOpts, e: SyncEnv): Promise<number> {
       const out = renderProject(proj);
       if (!quiet) e.stdout(out.out);
       if (out.err) (quiet ? e.stdout : e.stderr)(out.err);
-      projectProblems = proj.skills.conflicts.length + proj.pages.reduce((n, p) => n + p.conflicts.length + p.errors.length, 0);
+      projectProblems = proj.skills.conflicts.length + proj.skills.disagree.length + proj.pages.reduce((n, p) => n + p.conflicts.length + p.errors.length, 0);
     }
-    return quiet ? 0 : r.conflicts.length || ins.action === "conflict" || projectProblems ? 1 : 0;
+    const insProblem = ins.action === "conflict" || ins.action === "differ" || ins.action === "cannot";
+    return quiet ? 0 : r.conflicts.length || r.disagree.length || insProblem || projectProblems ? 1 : 0;
   } catch (err) {
     if (quiet) return 0; // offline, slow or signed out: the agent uses what is on disk
     throw err;

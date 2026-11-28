@@ -8,7 +8,7 @@ export type LinkFile = {
   project: string;
   pages: Record<string, RecordEntry>;
   /** The project's skills written into this folder by anywr sync, as last synced. */
-  skills?: Record<string, { version: number; digest: string; mergeBase?: number }>;
+  skills?: Record<string, { version: number; digest: string; mergeBase?: number; at?: string[] }>;
 };
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;

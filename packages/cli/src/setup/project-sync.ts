@@ -111,6 +111,7 @@ export function renderProject(r: NonNullable<ProjectSyncResult>): { out: string;
   out += line(`Project skills uploaded`, s.uploaded);
   out += line(`Project skills removed here (a copy is in the backup folder)`, s.removed);
   for (const c of s.conflicts) err += `Conflict: project skill ${c.name} changed here and in Anywhere. Anywhere's copy is in ${c.path}. Merge it into the skill's folder, delete that copy, then run anywr sync.\n`;
+  for (const d of s.disagree) err += `Project skill ${d.name} differs between ${d.paths.join(" and ")}. Keep the copy you want in each place, then run anywr sync.\n`;
   for (const c of s.cannot) err += `Can't sync project skill ${c.name}: ${c.reason}\n`;
   return { out, err };
 }
