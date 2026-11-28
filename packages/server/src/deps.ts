@@ -2,6 +2,7 @@ import type { Config } from "./config.js";
 import type { Db } from "./db/db.js";
 import type { Layout } from "./content/layout.js";
 import type { Service } from "./service/projects.js";
+import type { InstructionsService } from "./service/instructions.js";
 import type { SkillService } from "./service/skills.js";
 import type { ConcurrencyGate, RateLimiter } from "./auth/ratelimit.js";
 import type { LocalSetup } from "./local.js";
@@ -18,6 +19,8 @@ export interface Deps {
   service: Service;
   /** The person's own skills. */
   skills: SkillService;
+  /** The person's main agent file. */
+  instructions: InstructionsService;
   /** Postgres-backed, so limits hold across instances. */
   limiter: RateLimiter;
   /** Concurrent authenticated requests per user in this process. */

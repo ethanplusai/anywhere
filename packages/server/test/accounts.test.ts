@@ -270,6 +270,16 @@ describe("downloading everything", () => {
     expect(name("/_skills/idea/SKILL.md")).toBeDefined();
     expect(name("/skills/overview.md")).toBeDefined();
   });
+
+  it("includes the main agent file", async () => {
+    t = await makeTestApp();
+    await t.instructions.save(t.user.id, "# How I work\n", { baseVersion: 0, actor: "web" });
+    const cookie = await signIn(t);
+    const res = await t.fetch("/account/export.zip", { headers: { cookie } });
+    const zip = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    const f = Object.keys(zip).find((n) => n.endsWith("/_instructions/AGENTS.md"));
+    expect(Buffer.from(zip[f!]!).toString("utf8")).toBe("# How I work\n");
+  });
 });
 
 // ---------- mail ----------
