@@ -12,6 +12,7 @@ import { MAX_BODY_BYTES, MAX_PAGE_BYTES } from "./service/validate.js";
 import { oauthRoutes } from "./oauth/routes.js";
 import { webRoutes } from "./web/routes.js";
 import { createService } from "./service/projects.js";
+import { createSkillService } from "./service/skills.js";
 import { purgeExpired } from "./db/maintenance.js";
 import { localGuard, type LocalSetup } from "./local.js";
 import { localConnector, type LocalConnector } from "./local-connect.js";
@@ -56,6 +57,7 @@ export function createApp(options: AppOptions) {
     config: options.config,
     layout,
     service: createService(options.db, layout, options.config.limits),
+    skills: createSkillService(options.db, options.config.limits),
     limiter: new RateLimiter(options.db),
     userGate: new ConcurrencyGate(options.config.maxConcurrentPerUser),
     fetch: options.fetch,
