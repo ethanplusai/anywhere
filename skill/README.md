@@ -23,6 +23,11 @@ Anywhere and the agent finds the skill itself, as `anywhere:anywhere` in Claude 
 served as `skill://anywhere/...` with its size and SHA-256, and the agent asks before it uses the
 skill, and again whenever it changes. Agents without the extension use the steps below.
 
+The skills you write yourself in Anywhere (under Skills in the web app) are served the same way,
+as `skill://personal/<name>/...`, next to this one. Agents without the extension read them with the
+`list_skills` and `get_skill` tools, and any agent can draft one for you with `propose_skill`; only
+you publish it.
+
 ## Install
 
 For Claude Code (`~/.claude/skills/anywhere`) and Codex (`~/.codex/skills/anywhere`), from the root of

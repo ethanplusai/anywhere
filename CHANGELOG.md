@@ -13,6 +13,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
   (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, and each file as
   `skill://anywhere/...` with its size and SHA-256. Agents that support it, such as Claude and
   Claude Code, get the skill when they connect, with nothing to install.
+- Your own skills: write or paste skills under Skills in the web app, and every agent you connect
+  gets them, over the Skills extension as `skill://personal/<name>/...` or through the new
+  `list_skills` and `get_skill` tools. Agents can only propose a skill (`propose_skill`); you review
+  what it changes and publish or dismiss it in the browser. Skills keep their versions, can be
+  turned off, count toward your storage, are emailed to you when published, and come with
+  "Download everything".
 
 ### Fixed
 

@@ -104,6 +104,12 @@ History shows every kept version of a page, who made it and exactly what changed
 
 <img src="docs/images/history.png" alt="The history of a decisions page: version 4 by Claude with its added line highlighted, above the list of earlier versions." width="100%">
 
+### Your own skills
+
+Skills keeps the instructions you want every agent to follow, such as how you deploy or how you write a release note. Write or paste a `SKILL.md` there, add any files that go with it, and publish. Claude and Claude Code load your skills over MCP the way they load the Anywhere skill. Other agents read them with `list_skills` and `get_skill`.
+
+Only you publish a skill, in the browser. An agent can propose one with `propose_skill`, or a change to one; you see what it changes and publish or dismiss it. Every publish is emailed to you, and publishing a skill with scripts in it asks you to confirm it's you first. Each skill keeps its earlier versions, and you can turn one off without deleting it. An account holds up to 25 skills, each up to 20 files and 512 KB.
+
 ## Quick start
 
 ### Use the hosted version
@@ -217,6 +223,9 @@ For your own server, use `BASE_URL/mcp` (or `ANYWHERE_MCP_ORIGIN/mcp` if you gav
 | `show_project` | Shows the person where a project stands: the plan's Now, Next and Blocked, the latest decisions, open questions, its pages and recent changes. |
 | `show_page` | Shows the person one page, formatted, for reading. |
 | `choose_projects` | Shows the person a checklist of projects to bring in when setting up. Their choice comes back as their next message. |
+| `list_skills` | The skills the person keeps in Anywhere, with what each is for. |
+| `get_skill` | Every file of one of those skills. |
+| `propose_skill` | Drafts a skill, or a change to one, for the person to review and publish in the browser. Nothing changes until they do. |
 
 The last four draw Anywhere's interface in the conversation in apps that support [MCP Apps](https://modelcontextprotocol.io/docs/extensions/apps), such as Claude, ChatGPT and the Claude Code desktop app. It is one self-contained page (`packages/server/src/mcp/panels.ts`) that moves between views in place by calling the same tools. Everywhere else the agent gets the same content as text.
 

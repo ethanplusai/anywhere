@@ -371,6 +371,14 @@ export function registerSecurityRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers
     await notify(deps, c, user, "export", "", { email: false });
     async function* all(): AsyncGenerator<Page> {
       for (const p of projects) for await (const page of service.iteratePages(user.id, p.slug)) yield { ...page, path: `${p.slug}/${page.path}` };
+      // Skills go under _skills/, which no project slug can be: the published version, or the
+      // proposal for one never published.
+      for (const s of await deps.skills.list(user.id)) {
+        const detail = await deps.skills.get(user.id, s.name);
+        for (const f of detail.bundle.files) {
+          yield { path: `_skills/${s.name}/${f.path}`, content: f.content, version: detail.version, sha256: f.sha256, size: f.size, updatedAt: s.updatedAt };
+        }
+      }
     }
     const day = new Date().toISOString().slice(0, 10);
     return c.body(exportZipStream(`anywhere-${day}`, all()), 200, {
