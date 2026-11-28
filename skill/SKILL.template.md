@@ -192,6 +192,10 @@ to that project with `update_project` (pass its existing repos too).
 
 ## Skills and the main agent file
 
+- When the person asks for a skill, or you notice them explaining the same steps again and again
+  (offer first), draft one with `propose_skill`. It waits for them to review and publish it in the
+  browser; nothing changes for any agent until they do. To change one of their skills, read it with
+  `get_skill` first and pass the version you read as `base_version`.
 - `get_project` and `resume` may list "Skills for this project": the person's Library skills that
   apply to it. Load one with `get_skill` when the work matches its description.
 - When the person asks to sync their skills or their main agent file, or says a skill they changed

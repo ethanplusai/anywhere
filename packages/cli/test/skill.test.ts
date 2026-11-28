@@ -31,6 +31,22 @@ describe("skill", () => {
     }
   });
 
+  it("keeps the heading levels inside code blocks, so its templates match guide's", async () => {
+    const { layoutSection } = await load("build.mjs");
+    const out = (layoutSection as (t: string) => string)("# Layout\n\n## Pages\n\n```markdown\n## Goal\n```\n\n## Rules\n");
+    expect(out).toContain("### Pages");
+    expect(out).toContain("### Rules");
+    expect(out).toContain("```markdown\n## Goal\n```");
+    // Every heading inside a fenced block in docs/layout.md reaches the skill unchanged.
+    const fenced = [...layout.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].flatMap((m) => m[1]!.split("\n").filter((l) => /^#{1,6} /.test(l)));
+    expect(fenced.length).toBeGreaterThan(0);
+    for (const h of fenced) expect(skill).toContain(`\n${h}\n`);
+  });
+
+  it("tells agents they can propose a skill for the person to review", () => {
+    expect(skill).toContain("propose_skill");
+  });
+
   it("covers the routines an agent needs", () => {
     for (const s of ["anywr pull", "anywr push", ".remote.md", "base_version", "MCP tools alone", "Read before you write", "Not worth storing"]) {
       expect(skill).toContain(s);

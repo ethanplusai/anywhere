@@ -8,13 +8,24 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..");
 
-/** The part of docs/layout.md the skill embeds: no title, no note about where it is used, headings one level down. */
+/**
+ * The part of docs/layout.md the skill embeds: no title, no note about where it is used, headings
+ * one level down. Code blocks are left as they are: they hold page templates, whose headings must
+ * match what guide gives.
+ */
 export function layoutSection(layoutText) {
-  return layoutText
+  const text = layoutText
     .replace(/\r\n/g, "\n")
     .replace(/^# .*\n+/, "")
-    .replace(/^This is the one description[\s\S]*?\n\n/m, "")
-    .replace(/^## /gm, "### ")
+    .replace(/^This is the one description[\s\S]*?\n\n/m, "");
+  let inFence = false;
+  return text
+    .split("\n")
+    .map((line) => {
+      if (/^\s*```/.test(line)) inFence = !inFence;
+      return !inFence && line.startsWith("## ") ? `#${line}` : line;
+    })
+    .join("\n")
     .trim();
 }
 
