@@ -98,7 +98,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
         </div>
         ${list.length
           ? html`<ul class="stack" style="list-style:none;padding:0;display:grid;gap:0.75rem">${rows}</ul>`
-          : html`<div class="card"><p>No skills yet. A skill is a set of instructions every agent you connect can use, such as how you deploy or how you write a release note.</p><div class="form-actions"><a class="btn" href="/skills/new">New skill</a></div></div>`}
+          : html`<div class="card"><p>No skills yet. A skill is a set of instructions every agent you connect can use, such as how you deploy or how you write a release note.</p></div>`}
       </div>`,
     );
   });
@@ -174,7 +174,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
         ${detail.pending ? html`<div class="flash" role="status">${who(detail.pending.actor)} proposed ${detail.state === "proposed" ? "this skill" : "a change"}. <a href="/skills/${name}/review">Review it</a></div>` : ""}
         <div class="head">
           <div>
-            <h1 class="mono">${name}</h1>
+            <h1>${name}</h1>
             <p>${detail.description}</p>
             <p class="small muted">${stateTag(detail.state)} ${codeTag(detail.containsCode)} Version ${detail.version} · ${ago(detail.updatedAt)}</p>
           </div>
