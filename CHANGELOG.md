@@ -41,6 +41,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The server reports version 0.2.0, plus the release a build names in `ANYWHERE_RELEASE` (for
+  example its commit), so apps that keep a server's tool list see a new version with every release
+  and fetch the tools again. The Docker image takes it as a build argument.
 - The Anywhere skill's `plan.md` and `where.md` templates use the same heading levels as `guide`
   (`## Goal`, not `### Goal`), and the skill now explains `propose_skill`.
 - Buttons in the in-chat panels (such as Confirm on the map of your work) post their message into the

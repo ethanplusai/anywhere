@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createUser } from "../src/auth/users.js";
-import { INSTRUCTIONS } from "../src/mcp/server.js";
+import { INSTRUCTIONS, SERVER_VERSION } from "../src/mcp/server.js";
 import { BASE, makeTestApp, type TestApp } from "./helpers.js";
 
 let t: TestApp;
@@ -46,6 +46,7 @@ describe("MCP endpoint", () => {
     // The first 512 characters end on a sentence, not mid-word.
     expect(instructions.length <= 512 || /[.)]\s/.test(instructions.slice(480, 515))).toBe(true);
     expect(client.getServerVersion()?.name).toBe("anywhere");
+    expect(client.getServerVersion()?.version).toBe(SERVER_VERSION);
   });
 
   it("lists the eighteen tools with read-only hints on the read tools", async () => {
