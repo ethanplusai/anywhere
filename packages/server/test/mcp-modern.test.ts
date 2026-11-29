@@ -1,3 +1,4 @@
+import { SERVER_VERSION } from "../src/mcp/server.js";
 import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -55,7 +56,7 @@ describe("MCP 2026-07-28", () => {
     expect(r.result!.capabilities.tools).toBeDefined();
     expect(r.result!.capabilities.resources).toBeDefined();
     expect(r.result!.capabilities.extensions["io.modelcontextprotocol/skills"]).toEqual({});
-    expect(r.result!._meta["io.modelcontextprotocol/serverInfo"]).toMatchObject({ name: "anywhere" });
+    expect(r.result!._meta["io.modelcontextprotocol/serverInfo"]).toMatchObject({ name: "anywhere", version: SERVER_VERSION });
     expect(r.result!.instructions).toMatch(/Anywhere/);
   });
 

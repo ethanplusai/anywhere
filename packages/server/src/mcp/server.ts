@@ -11,7 +11,19 @@ import type { Page, Service } from "../service/projects.js";
 import type { SkillService } from "../service/skills.js";
 import { SKILL_LIMITS } from "../skills/bundle.js";
 
-export const SERVER_VERSION = "0.1.0";
+export const BASE_VERSION = "0.2.0";
+
+/**
+ * The version reported to MCP clients: the base version, plus the release a build names (the commit
+ * it was built from, in ANYWHERE_RELEASE). Apps keep a server's tool list, so a version that changes
+ * with every release tells them to fetch it again.
+ */
+export function releaseVersion(base: string, release: string | undefined): string {
+  const r = (release ?? "").replace(/[^0-9A-Za-z.-]/g, "").slice(0, 40);
+  return r ? `${base}+${r}` : base;
+}
+
+export const SERVER_VERSION = releaseVersion(BASE_VERSION, process.env.ANYWHERE_RELEASE);
 
 /**
  * Clients differ in what they show the model, so the essentials appear three times: here (the
