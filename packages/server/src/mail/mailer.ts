@@ -9,6 +9,8 @@ export interface Mail {
   text: string;
   html: string;
   tag: string;
+  /** Where a reply should go, when it is not the server's usual reply address. */
+  replyTo?: string;
 }
 
 export interface Mailer {
@@ -55,7 +57,7 @@ class ResendMailer implements Mailer {
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
-        ...(this.cfg.replyTo ? { reply_to: this.cfg.replyTo } : {}),
+        ...(mail.replyTo || this.cfg.replyTo ? { reply_to: mail.replyTo || this.cfg.replyTo } : {}),
         tags: [{ name: "kind", value: mail.tag.replace(/[^A-Za-z0-9_-]/g, "_") }],
       }),
       signal: AbortSignal.timeout(10_000),
@@ -77,7 +79,7 @@ class SmtpMailer implements Mailer {
       subject: mail.subject,
       text: mail.text,
       html: mail.html,
-      ...(this.cfg.replyTo ? { replyTo: this.cfg.replyTo } : {}),
+      ...(mail.replyTo || this.cfg.replyTo ? { replyTo: mail.replyTo || this.cfg.replyTo } : {}),
       headers: { "X-Anywhere-Kind": mail.tag },
     });
   }

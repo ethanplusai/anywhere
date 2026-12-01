@@ -5,8 +5,9 @@ import { deleteUser } from "../auth/users.js";
 import { unlimited } from "../config.js";
 import type { Deps } from "../deps.js";
 import { listGrants, revokeAllGrants, revokeGrant } from "../oauth/grants.js";
-import { deletedEmail } from "../mail/templates.js";
+import { deletedEmail, problemReport } from "../mail/templates.js";
 import { notify, sendQuietly } from "./notify.js";
+import { meterClass, usageBanner } from "./limits.js";
 import { ago, appBadge, bytes, dateLabel, flash, icon, mark, type Flash, type Html } from "./render.js";
 import { clearSessionCookie, csrfOk, type WebEnv } from "./session.js";
 
@@ -23,6 +24,16 @@ interface Helpers {
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
+}
+
+/** Drops characters a person cannot see, so a report stays a plain message. */
+function visible(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 9 || code === 10 || code === 13 || code >= 32) out += ch;
+  }
+  return out;
 }
 
 /** Where a connected app sends people back to. */
@@ -94,7 +105,8 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
   async function accountPage(c: C, notice?: Flash, status: Status = 200) {
     const user = c.get("user")!;
     const usage = await service.usage(user.id);
-    const pct = Math.min(100, Math.round((usage.bytes / usage.limits.maxBytesPerUser) * 100));
+    const pct = Math.min(100, Math.round((usage.bytes / Math.max(usage.limits.maxBytesPerUser, 1)) * 100));
+    const banner = usageBanner(usage);
     return settingsPage(
       c,
       h.view,
@@ -127,16 +139,24 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
                   </div>
                   <p class="small muted">Storage counts every page plus the last ${usage.limits.revisionsKept} versions of each.</p>
                 </div>`
-            : html`          <p>Anywhere is free. These limits keep it that way for everyone.</p>
+            : html`${banner ?? html`<p>Anywhere is free. These limits keep it that way for everyone.</p>`}
           <div class="card">
             <div class="stats">
               <div class="stat"><div class="label muted">Storage</div><div class="n">${bytes(usage.bytes)} <small>of ${bytes(usage.limits.maxBytesPerUser)}</small></div></div>
               <div class="stat"><div class="label muted">Projects</div><div class="n">${usage.projects} <small>of ${usage.limits.maxProjectsPerUser}</small></div></div>
             </div>
-            <div class="meter" role="meter" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${Math.max(pct, usage.bytes ? 1 : 0)}%"></span></div>
-            <p class="small muted">Storage counts every page plus the last ${usage.limits.revisionsKept} versions of each. Each project can hold ${usage.limits.maxPagesPerProject} pages.</p>
+            <div class="${meterClass(usage)}" role="meter" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${Math.max(pct, usage.bytes ? 1 : 0)}%"></span></div>
+            <p class="small muted">Storage counts every page plus the last ${usage.limits.revisionsKept} versions of each. Each project can hold ${usage.limits.maxPagesPerProject} pages. Delete a project, or delete pages, to free storage.</p>
           </div>`}
         </section>
+
+        ${deps.local || !config.mail.supportEmail ? "" : html`<section class="section">
+          <h2>Report a problem</h2>
+          <div class="card row-card">
+            <p class="muted" style="max-width:28rem">Something broken, or a limit that does not make sense? It is emailed privately to the person who runs Anywhere. It is not posted anywhere public, and your pages are not included.</p>
+            <a class="btn btn-sm" href="/report">Report a problem</a>
+          </div>
+        </section>`}
 
         ${deps.local ? "" : html`<section class="section">
           <h2>Sign-in and security</h2>
@@ -217,6 +237,60 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
   }
 
   app.get("/account", async (c) => h.requireUser(c) ?? accountPage(c));
+
+  function reportPage(c: C, opts: { error?: string; message?: string; where?: string; done?: boolean } = {}, status: Status = 200) {
+    const where = opts.where ?? (c.req.query("from") ?? "");
+    return h.view(
+      c,
+      "Report a problem",
+      html`<div class="settings-body">
+        <div class="crumbs"><a href="/account">Account</a> /</div>
+        <div class="head"><div><h1>Report a problem</h1><p>This is emailed privately to the person who runs Anywhere. It is not posted anywhere public, and your pages are not included.</p></div></div>
+        ${opts.done ? flash({ kind: "ok", text: "Sent. A reply comes back to the email on this account." }) : ""}
+        ${opts.error ? flash({ kind: "error", text: opts.error }) : ""}
+        ${opts.done ? "" : html`<form method="post" action="/report" class="card stack">
+          ${h.csrfField(c)}
+          <div class="field">
+            <label for="report-what">What happened</label>
+            <textarea id="report-what" name="message" rows="6" maxlength="2000" required autofocus>${opts.message ?? ""}</textarea>
+            <p class="hint">Say what you were trying to do. Leave out passwords, tokens and other people's pages.</p>
+          </div>
+          <div class="field">
+            <label for="report-where">Where <span class="muted">(optional)</span></label>
+            <input id="report-where" type="text" name="where" maxlength="200" value="${where}" />
+          </div>
+          <div class="form-actions"><button type="submit" class="btn">Send</button></div>
+        </form>`}
+      </div>`,
+      status,
+    );
+  }
+
+  app.get("/report", (c) => {
+    if (!config.mail.supportEmail) return c.notFound();
+    const denied = h.requireUser(c);
+    if (denied) return denied;
+    return reportPage(c, { done: c.req.query("done") === "sent" });
+  });
+
+  app.post("/report", async (c) => {
+    if (!config.mail.supportEmail) return c.notFound();
+    const denied = h.requireUser(c);
+    if (denied) return denied;
+    const form = await c.req.parseBody();
+    const message = visible(str(form.message)).trim();
+    const where = visible(str(form.where)).replace(/\s+/g, " ").trim().slice(0, 200);
+    const again = (error: string, status: Status) => reportPage(c, { error, message, where }, status);
+    if (!csrfOk(c, str(form._csrf))) return again("This form expired. Reload the page and try again.", 403);
+    if (message.length < 10 || message.length > 2000) return again("Say what happened, in a sentence or two.", 422);
+    const user = c.get("user")!;
+    if ((await deps.limiter.hit(`report:${user.id}`, { limit: 5, windowS: 3600 })) !== null) {
+      return again("You have sent several reports in the last hour. Wait a while and try again.", 429);
+    }
+    const sent = await sendQuietly(deps, problemReport(deps.brand, config.mail.supportEmail, user.email, message, where));
+    if (!sent) return again("It could not be sent. Try again in a moment.", 422);
+    return c.redirect("/report?done=sent", 303);
+  });
   app.get("/account/apps", async (c) => h.requireUser(c) ?? appsPage(c));
 
   app.post("/account/apps/revoke-all", async (c) => {

@@ -3,7 +3,8 @@ import { html } from "hono/html";
 import type { Deps } from "../deps.js";
 import { AppError } from "../service/errors.js";
 import type { ViewHelpers } from "./pages.js";
-import { ago, flash, icon, who, type Flash } from "./render.js";
+import { writeFailure } from "./limits.js";
+import { ago, flash, icon, who, type Flash, type Html } from "./render.js";
 import { csrfOk, type WebEnv } from "./session.js";
 
 /*
@@ -55,7 +56,7 @@ export function registerInstructionRoutes(app: Hono<WebEnv>, deps: Deps, h: View
     );
   });
 
-  async function editPage(c: C, opts: { error?: string; content?: string; base?: number } = {}, status: Status = 200) {
+  async function editPage(c: C, opts: { error?: string | Html; content?: string; base?: number } = {}, status: Status = 200) {
     const ins = await instructions.get(c.get("user")!.id);
     const content = opts.content ?? ins?.content ?? "";
     const base = opts.base ?? ins?.version ?? 0;
@@ -95,7 +96,7 @@ export function registerInstructionRoutes(app: Hono<WebEnv>, deps: Deps, h: View
       if (err instanceof AppError && err.code === "version_conflict") {
         return editPage(c, { error: "Your main agent file changed since you opened it. Your edit was not saved; copy it, reload and apply it again.", content, base }, 409);
       }
-      if (err instanceof AppError && err.status === 422) return editPage(c, { error: err.message, content, base }, 422);
+      if (err instanceof AppError && err.status === 422) return editPage(c, { error: writeFailure(err), content, base }, 422);
       throw err;
     }
     return c.redirect("/instructions?done=saved", 302);

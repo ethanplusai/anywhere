@@ -6,6 +6,7 @@ import { exportResponse } from "../export/zip.js";
 import { AppError } from "../service/errors.js";
 import type { PageMeta, Project } from "../service/projects.js";
 import { STANDARD_PAGES } from "../service/validate.js";
+import { writeFailure } from "./limits.js";
 import {
   actorName,
   ago,
@@ -193,7 +194,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
 
   // ---------- new project ----------
 
-  function newProjectPage(c: C, opts: { error?: string; name?: string; description?: string } = {}, status: Status = 200) {
+  function newProjectPage(c: C, opts: { error?: string | Html; name?: string; description?: string } = {}, status: Status = 200) {
     return h.view(
       c,
       "New project",
@@ -232,7 +233,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
       const { project } = await service.createProject(c.get("user")!.id, { name, description }, WEB);
       return c.redirect(`/projects/${project.slug}?done=project-created`, 302);
     } catch (err) {
-      if (err instanceof AppError && err.status !== 404) return newProjectPage(c, { error: err.message, name, description }, err.status === 409 ? 409 : 422);
+      if (err instanceof AppError && err.status !== 404) return newProjectPage(c, { error: writeFailure(err), name, description }, err.status === 409 ? 409 : 422);
       throw err;
     }
   });
@@ -290,7 +291,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     c: C,
     slug: string,
     path: string,
-    opts: { content?: string; base?: number; conflict?: { by: string | null; version: number }; error?: string } = {},
+    opts: { content?: string; base?: number; conflict?: { by: string | null; version: number }; error?: string | Html } = {},
     status: Status = 200,
   ) {
     const userId = c.get("user")!.id;
@@ -358,14 +359,14 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
         if (!now) throw err;
         return editPage(c, slug, path, { content, base: now.version, conflict: { by: now.lastActor, version: now.version } }, 409);
       }
-      if (err instanceof AppError && err.status === 422) return editPage(c, slug, path, { content, base, error: err.message }, 422);
+      if (err instanceof AppError && err.status === 422) return editPage(c, slug, path, { content, base, error: writeFailure(err) }, 422);
       throw err;
     }
   });
 
   // ---------- new topic page ----------
 
-  async function newTopicPage(c: C, slug: string, opts: { name?: string; content?: string; error?: string } = {}, status: Status = 200) {
+  async function newTopicPage(c: C, slug: string, opts: { name?: string; content?: string; error?: string | Html } = {}, status: Status = 200) {
     const { project, pages } = await projectAndPages(c, slug);
     const body = html`<header class="doc-head"><div><div class="path">topics/</div><h2>New topic page</h2></div></header>
       <p class="muted" style="max-width:40rem;margin-block-end:1.5rem">For one subject that has outgrown the standard pages, such as pricing, the brand or a client.</p>
@@ -400,7 +401,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
       return c.redirect(`${pageHref(slug, path)}?done=created`, 302);
     } catch (err) {
       if (err instanceof AppError && err.code === "version_conflict") return newTopicPage(c, slug, { name, content, error: `topics/${name}.md already exists. Pick another name.` }, 409);
-      if (err instanceof AppError && err.status === 422) return newTopicPage(c, slug, { name, content, error: err.message }, 422);
+      if (err instanceof AppError && err.status === 422) return newTopicPage(c, slug, { name, content, error: writeFailure(err) }, 422);
       throw err;
     }
   });

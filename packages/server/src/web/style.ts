@@ -216,6 +216,10 @@ button.link:active { transform: none; }
 .error { color: var(--color-danger); background: var(--color-danger-wash); }
 .notice > div > * + *, .error > div > * + * { margin-block-start: 0.6rem; }
 .flash { margin-block-end: 1.5rem; }
+.limit-banner { margin-block-end: 1.25rem; }
+.limit-banner .flash { margin-block-end: 0; }
+.limit-banner .small { display: block; margin-block-start: 0.35rem; }
+.error .small, .notice .small { display: block; margin-block-start: 0.35rem; }
 
 /* ---------- forms ---------- */
 .field + .field { margin-block-start: 1.1rem; }
@@ -400,6 +404,7 @@ mark { padding: 0 0.15em; border-radius: 4px; background: var(--color-accent-was
 .row-card > div { min-width: 0; }
 .meter { height: 0.5rem; margin-block: 0.9rem 0.6rem; border-radius: 999px; background: var(--color-bg-inset); overflow: hidden; }
 .meter span { display: block; height: 100%; border-radius: inherit; background: var(--color-accent-solid); }
+.meter.close span, .meter.full span { background: var(--color-danger); }
 .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .stat .n { font-size: 1.5rem; font-weight: 550; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .stat .n small { font-size: 0.9375rem; color: var(--color-text-secondary); font-weight: 400; letter-spacing: 0; }

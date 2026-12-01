@@ -7,6 +7,7 @@ import { checkBundle, type SkillFileInput } from "../skills/bundle.js";
 import { requireRecent } from "./account.js";
 import { notify } from "./notify.js";
 import type { ViewHelpers } from "./pages.js";
+import { writeFailure } from "./limits.js";
 import { actorName, ago, flash, icon, lineDiff, renderDiff, renderMarkdown, who, type Flash, type Html } from "./render.js";
 import { csrfOk, type WebEnv } from "./session.js";
 
@@ -126,7 +127,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
 
   // ---------- new skill ----------
 
-  function newSkillPage(c: C, opts: { error?: string; name?: string; skill?: string } = {}, status: Status = 200) {
+  function newSkillPage(c: C, opts: { error?: string | Html; name?: string; skill?: string } = {}, status: Status = 200) {
     return h.view(
       c,
       "New skill",
@@ -164,7 +165,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
     try {
       await skills.save(c.get("user")!.id, name, [{ path: "SKILL.md", content: skill }], { baseVersion: 0, actor: WEB });
     } catch (err) {
-      if (err instanceof AppError && err.status !== 404) return newSkillPage(c, { error: err.message, name, skill }, err.status === 409 ? 409 : 422);
+      if (err instanceof AppError && err.status !== 404) return newSkillPage(c, { error: writeFailure(err), name, skill }, err.status === 409 ? 409 : 422);
       throw err;
     }
     await published(c, name);
@@ -218,7 +219,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
 
   // ---------- edit ----------
 
-  async function editPage(c: C, name: string, opts: { error?: string; files?: SkillFileInput[]; base?: number } = {}, status: Status = 200) {
+  async function editPage(c: C, name: string, opts: { error?: string | Html; files?: SkillFileInput[]; base?: number } = {}, status: Status = 200) {
     const detail = await skills.get(c.get("user")!.id, name);
     const files = opts.files ?? detail.bundle.files.map((f) => ({ path: f.path, content: f.content }));
     const base = opts.base ?? detail.latestVersion;
@@ -274,7 +275,7 @@ export function registerSkillRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelper
       if (err instanceof AppError && err.code === "version_conflict") {
         return editPage(c, name, { error: "This skill changed since you opened it. Your edit was not saved; copy it, reload and apply it again.", files, base }, 409);
       }
-      if (err instanceof AppError && err.status === 422) return editPage(c, name, { error: err.message, files, base }, 422);
+      if (err instanceof AppError && err.status === 422) return editPage(c, name, { error: writeFailure(err), files, base }, 422);
       throw err;
     }
     await published(c, name);

@@ -241,6 +241,10 @@ export interface LayoutOptions {
   signups?: boolean;
   /** The public website, for the footer links. */
   siteUrl?: string;
+  /** Shown at the top of the page when an account is close to a limit, or at one. */
+  banner?: Html;
+  /** Signed-in pages offer this when the server has an address for problem reports. */
+  report?: boolean;
 }
 
 export function layout(title: string, body: Html, opts: LayoutOptions = {}): Html {
@@ -263,14 +267,15 @@ export function layout(title: string, body: Html, opts: LayoutOptions = {}): Htm
       : html`<a class="bar-link" href="/signin">Sign in</a>`;
   const kind = opts.kind ?? "app";
   const site = opts.siteUrl ?? "https://anywr.ai";
+  const banner = opts.banner ? html`<div class="limit-banner">${opts.banner}</div>` : "";
   const main =
     kind === "auth"
       ? html`<main id="main" class="flush"><div class="auth">${body}</div></main>`
       : kind === "status"
         ? html`<main id="main" class="flush"><div class="status">${body}</div></main>`
         : kind === "flush"
-          ? html`<main id="main" class="flush">${body}</main>`
-          : html`<main id="main">${body}</main>`;
+          ? html`<main id="main" class="flush">${banner}${body}</main>`
+          : html`<main id="main">${banner}${body}</main>`;
   return html`<!doctype html>
     <html lang="en">
       <head>
@@ -300,6 +305,7 @@ export function layout(title: string, body: Html, opts: LayoutOptions = {}): Htm
             <span>Anywhere is free and open source under the MIT licence.</span>
             <nav aria-label="Footer">
               ${signedIn ? html`<a href="/welcome">Get started</a><a href="/connect">Connect an agent</a>` : ""}
+              ${opts.report ? html`<a href="/report?from=${encodeURIComponent(here || "/")}">Report a problem</a>` : ""}
               <a href="${site}/docs" rel="noopener">Docs</a>
               <a href="${site}/security" rel="noopener">Security</a>
               <a href="${site}/privacy" rel="noopener">Privacy</a>

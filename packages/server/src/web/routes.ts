@@ -15,7 +15,9 @@ import { registerOnboarding } from "./onboarding.js";
 import { notify, placeOf } from "./notify.js";
 import { registerSignin } from "./signin.js";
 import { registerSecurityRoutes } from "./security.js";
+import { usageBanner } from "./limits.js";
 import { ago, appBadge, copyField, dateLabel, flash, icon, layout, logo, mark, type Html } from "./render.js";
+import { unlimited } from "../config.js";
 import { clearSessionCookie, csrfOk, safeNext, sessionMiddleware, setSessionCookie, type WebEnv } from "./session.js";
 
 type C = Context<WebEnv>;
@@ -26,16 +28,23 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
-function viewWith(signups: boolean, siteUrl: string, c: C, title: string, body: Html, status: Status = 200, kind: Kind = "app") {
+async function viewWith(deps: Deps, c: C, title: string, body: Html, status: Status = 200, kind: Kind = "app") {
+  const user = c.get("user");
+  const banner =
+    user && !deps.local && !unlimited(deps.config.limits.maxBytesPerUser) && c.req.path !== "/account" && kind !== "auth" && kind !== "status"
+      ? usageBanner(await deps.service.usage(user.id))
+      : null;
   return c.html(
     layout(title, body, {
-      user: c.get("user"),
+      user,
       csrf: c.get("csrf"),
       path: c.req.path,
       kind,
       query: c.req.path === "/search" ? (c.req.query("q") ?? "") : "",
-      signups,
-      siteUrl,
+      signups: deps.config.signups === "open",
+      siteUrl: deps.config.siteUrl,
+      ...(banner ? { banner } : {}),
+      report: !!user && !!deps.config.mail.supportEmail,
     }),
     status,
   );
@@ -64,7 +73,7 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
   const { db, config, limiter } = deps;
   const authRule = { limit: config.authRateLimit, windowS: 60 };
   const addr = (c: C) => ipKey(clientIp(c, config));
-  const view = (c: C, title: string, body: Html, status: Status = 200, kind: Kind = "app") => viewWith(config.signups === "open", config.siteUrl, c, title, body, status, kind);
+  const view = (c: C, title: string, body: Html, status: Status = 200, kind: Kind = "app") => viewWith(deps, c, title, body, status, kind);
   const statusPage = (c: C, status: Status, title: string, text: Html | string, actions?: Html) => statusPageWith(view, c, status, title, text, actions);
   const app = new Hono<WebEnv>();
   app.use("*", sessionMiddleware(db, config));

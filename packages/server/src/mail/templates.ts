@@ -149,6 +149,18 @@ export function securityEmail(brand: Brand, to: string, subject: string, heading
   });
 }
 
+/** A problem report from a signed-in person. It goes to whoever runs the server, and a reply goes back to the person. */
+export function problemReport(brand: Brand, to: string, fromEmail: string, message: string, where: string): Mail {
+  const mail = render(brand, to, `Problem report from ${fromEmail}`, "problem-report", {
+    preheader: message.slice(0, 140),
+    heading: "A problem report",
+    paragraphs: [message],
+    details: [["Account", fromEmail], ...(where ? [["Where", where] as [string, string]] : [])],
+    after: ["Reply to this email to write back. Their pages were not included, and this was not posted anywhere public."],
+  });
+  return { ...mail, replyTo: fromEmail };
+}
+
 /** The last email to an account: it is gone, and so is everything in it. */
 export function deletedEmail(brand: Brand, to: string): Mail {
   return render(brand, to, `Your ${brand.productName} account was deleted`, "account-deleted", {
