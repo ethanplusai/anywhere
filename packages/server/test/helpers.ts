@@ -3,6 +3,7 @@ import { migrate } from "../src/db/migrate.js";
 import { createApp } from "../src/app.js";
 import { loadConfig, type Config } from "../src/config.js";
 import { createUser, type User } from "../src/auth/users.js";
+import { createSession, sessionCookieName } from "../src/auth/sessions.js";
 import { createPat } from "../src/auth/tokens.js";
 import { MemoryMailer } from "../src/mail/mailer.js";
 import { createInstructionsService, type InstructionsService } from "../src/service/instructions.js";
@@ -71,6 +72,15 @@ export async function makeTestApp(
       }),
     close: () => db.close(),
   };
+}
+
+/** Another verified person on the same server, with a web session cookie and an access token. */
+export async function addUser(t: TestApp, email: string): Promise<{ user: User; cookie: string; token: string }> {
+  const user = await createUser(t.db, email, { verified: true });
+  const sid = await createSession(t.db, user.id);
+  const cookie = `${sessionCookieName(t.config.baseUrl.startsWith("https://"))}=${sid}`;
+  const { token } = await createPat(t.db, user.id, "test");
+  return { user, cookie, token };
 }
 
 /** The six-digit code in the last email to this address. */

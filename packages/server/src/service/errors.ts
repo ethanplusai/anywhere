@@ -14,7 +14,8 @@ export type ErrorCode =
   | "quota_exceeded"
   | "contains_secret"
   | "invalid_skill"
-  | "invalid_name";
+  | "invalid_name"
+  | "invalid_request";
 
 /** An error the HTTP API, MCP tools and web pages all know how to present. */
 export class AppError extends Error {
