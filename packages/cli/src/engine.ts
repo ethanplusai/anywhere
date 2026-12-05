@@ -1,4 +1,4 @@
-import { Api, ApiError, type Page } from "./api.js";
+import { Api, ApiError, type Audience, type Page } from "./api.js";
 import { CliError } from "./errors.js";
 import { listConflictFiles, listLocalPages, readBytes, remoteFileName, removeFile, sha256, writeBytes } from "./files.js";
 import { DIR, type LinkFile } from "./link.js";
@@ -7,6 +7,7 @@ import {
   decidePush,
   decideRemoteDiff,
   isPagePath,
+  isPrivatePath,
   localState,
   remoteState,
   type LocalState,
@@ -151,9 +152,23 @@ export async function pull(ctx: Ctx): Promise<SyncResult> {
   return finish(ctx, res);
 }
 
+/**
+ * Who each write is for. Only a shared project takes `for` (a server with sharing off refuses it),
+ * so the project is read once, on the first write: on a shared one a me/ path is the person's
+ * private note and anything else is shared, the same rule as the browser.
+ */
+function audiences(ctx: Ctx): (path: string) => Promise<Audience | undefined> {
+  let shared: Promise<boolean> | undefined;
+  return async (path) => {
+    shared ??= ctx.api.getProject(ctx.link.project).then((r) => Boolean(r.project.sharing));
+    return (await shared) ? (isPrivatePath(path) ? "me" : "shared") : undefined;
+  };
+}
+
 export async function push(ctx: Ctx): Promise<SyncResult> {
   const res = emptyResult();
   const { link, api, dir } = ctx;
+  const audienceOf = audiences(ctx);
   const local = await listLocalPages(dir);
   const conflictFiles = new Set(await listConflictFiles(dir));
   const paths = [...new Set([...local.keys(), ...Object.keys(link.pages)])].sort();
@@ -184,7 +199,7 @@ export async function push(ctx: Ctx): Promise<SyncResult> {
             break;
           }
           try {
-            const page = await api.putPage(link.project, path, content, a.baseVersion);
+            const page = await api.putPage(link.project, path, content, a.baseVersion, await audienceOf(path));
             link.pages[path] = { version: page.version, sha256: sha256(bytes) };
             res.changes.push({ path, action: a.baseVersion === 0 ? "created" : "pushed" });
           } catch (e) {
@@ -194,7 +209,7 @@ export async function push(ctx: Ctx): Promise<SyncResult> {
         }
         case "delete":
           try {
-            await api.deletePage(link.project, path, a.baseVersion);
+            await api.deletePage(link.project, path, a.baseVersion, await audienceOf(path));
             delete link.pages[path];
             res.changes.push({ path, action: "deleted", detail: "deleted on the server" });
           } catch (e) {

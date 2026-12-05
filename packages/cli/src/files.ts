@@ -8,6 +8,7 @@ export const sha256 = (b: Buffer | string): string => createHash("sha256").updat
 export const remoteFileName = (page: string): string => page.replace(/\.md$/, ".remote.md");
 export const REMOTE_SUFFIX = ".remote.md";
 
+/** Folders go one level deep, and one more under me/ (a private note can be me/topics/x.md). */
 async function walk(dir: string, prefix: string, depth: number, out: string[]): Promise<void> {
   let entries;
   try {
@@ -18,7 +19,7 @@ async function walk(dir: string, prefix: string, depth: number, out: string[]): 
   for (const e of entries) {
     const rel = prefix ? `${prefix}/${e.name}` : e.name;
     if (e.isDirectory()) {
-      if (depth < 1) await walk(join(dir, e.name), rel, depth + 1, out);
+      if (depth < 1 || (depth === 1 && prefix === "me")) await walk(join(dir, e.name), rel, depth + 1, out);
     } else if (e.isFile()) out.push(rel);
   }
 }

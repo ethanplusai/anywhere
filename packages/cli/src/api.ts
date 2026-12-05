@@ -1,6 +1,16 @@
 import { CliError } from "./errors.js";
 
-export type Project = { slug: string; name: string; description: string; updatedAt: string; skillTags?: string[] };
+export type Project = {
+  slug: string;
+  name: string;
+  description: string;
+  updatedAt: string;
+  skillTags?: string[];
+  /** Only on a server with sharing on: who else is on the project, or null when nobody. */
+  sharing?: { role: "owner" | "member"; otherName: string } | null;
+};
+/** Who a write on a shared project is for. Never sent otherwise: a server without sharing refuses it. */
+export type Audience = "shared" | "me";
 export type SkillFile = { path: string; content: string };
 /** A published skill as GET /skills lists it. */
 export type RemoteSkill = {
@@ -95,10 +105,12 @@ export class Api {
   getProject = (slug: string) => this.request<{ project: Project; pages: PageMeta[] }>("GET", `/projects/${slug}`);
   getPage = (slug: string, path: string) =>
     this.request<{ page: Page }>("GET", `/projects/${slug}/pages/${path}`).then((r) => r.page);
-  putPage = (slug: string, path: string, content: string, baseVersion: number) =>
-    this.request<{ page: PageMeta }>("PUT", `/projects/${slug}/pages/${path}`, { content, baseVersion }).then(
-      (r) => r.page,
-    );
+  putPage = (slug: string, path: string, content: string, baseVersion: number, audience?: Audience) =>
+    this.request<{ page: PageMeta }>("PUT", `/projects/${slug}/pages/${path}`, {
+      content,
+      baseVersion,
+      ...(audience ? { for: audience } : {}),
+    }).then((r) => r.page);
   listSkills = () => this.request<{ skills: RemoteSkill[] }>("GET", "/skills").then((r) => r.skills);
   getSkill = (name: string) =>
     this.request<{ skill: { name: string; mode: string; tags: string[]; version: number; digest: string; files: SkillFile[] } }>("GET", `/skills/${name}`).then((r) => r.skill);
@@ -108,6 +120,9 @@ export class Api {
   getInstructions = () => this.request<{ instructions: Instructions | null }>("GET", "/instructions").then((r) => r.instructions);
   putInstructions = (content: string, baseVersion: number) =>
     this.request<{ instructions: { version: number; sha256: string } }>("PUT", "/instructions", { content, baseVersion }).then((r) => r.instructions);
-  deletePage = (slug: string, path: string, baseVersion: number) =>
-    this.request<{ deleted: true }>("DELETE", `/projects/${slug}/pages/${path}?baseVersion=${baseVersion}`);
+  deletePage = (slug: string, path: string, baseVersion: number, audience?: Audience) =>
+    this.request<{ deleted: true }>(
+      "DELETE",
+      `/projects/${slug}/pages/${path}?baseVersion=${baseVersion}${audience ? `&for=${audience}` : ""}`,
+    );
 }
