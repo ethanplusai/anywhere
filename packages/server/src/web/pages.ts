@@ -4,12 +4,14 @@ import type { HtmlEscapedString } from "hono/utils/html";
 import type { Deps } from "../deps.js";
 import { exportResponse } from "../export/zip.js";
 import { AppError } from "../service/errors.js";
-import type { PageMeta, Project } from "../service/projects.js";
+import { cleanName } from "../service/names.js";
+import type { Change, PageMeta, Project } from "../service/projects.js";
 import { STANDARD_PAGES, isPrivatePath } from "../service/validate.js";
 import { writeFailure } from "./limits.js";
 import {
   actorName,
   ago,
+  byLine,
   bytes,
   flash,
   icon,
@@ -20,6 +22,7 @@ import {
   snippet,
   verb,
   who,
+  whoBy,
   type Flash,
   type Html,
 } from "./render.js";
@@ -35,7 +38,7 @@ export interface ViewHelpers {
   requireUser: (c: C) => Response | null;
 }
 
-type PageRow = PageMeta & { lastActor: string | null };
+export type PageRow = PageMeta & { lastActor: string | null };
 
 /** What the browser writes as: the person themself. */
 const WEB = "web";
@@ -61,6 +64,7 @@ const FLASHES: Record<string, Flash> = {
   created: { kind: "ok", text: "Page created." },
   restored: { kind: "ok", text: "Restored. The old content is now the newest version." },
   "page-deleted": { kind: "ok", text: "Page deleted." },
+  regrouped: { kind: "ok", text: "Done. The group is updated." },
   "project-created": { kind: "ok", text: "Project created with its standard pages. Ask an agent to fill them in, or edit them here." },
 };
 
@@ -74,7 +78,7 @@ function tail(c: C, segment: string): string {
   return m?.[1] ? decodeURIComponent(m[1]) : "";
 }
 
-function pageHref(slug: string, path: string, view: "pages" | "edit" | "history" | "delete-page" = "pages"): string {
+export function pageHref(slug: string, path: string, view: "pages" | "edit" | "history" | "delete-page" = "pages"): string {
   return `/projects/${slug}/${view}/${path}`;
 }
 
@@ -85,16 +89,44 @@ function sortPages(pages: PageRow[]): { standard: PageRow[]; topics: PageRow[] }
   return { standard, topics };
 }
 
+/** The project's name for a person who may not have chosen it: cleaned when sharing is on. */
+const shown = (p: Project, max = 200) => (p.sharing === undefined ? p.name : cleanName(p.name, max));
+
+/** " · shared with Sam" or " · shared by Sam" on a shared project; nothing otherwise. */
+export function shareSuffix(p: Project): string {
+  return p.sharing ? ` · shared ${p.sharing.role === "owner" ? "with" : "by"} ${cleanName(p.sharing.otherName)}` : "";
+}
+
+/** One entry of a Changes timeline: who, what, and a link to compare it (and restore it) when it is a page. */
+export function changeItem(slug: string, ch: Change): Html {
+  const by = whoBy(ch.person, ch.actor);
+  const at = ago(ch.at);
+  const page = (path: string, version: number | null) =>
+    html`<a href="${pageHref(slug, path, "history")}${version === null ? "" : `?v=${version}`}">${path.startsWith("me/") ? path : pageTitle(path)}</a>`;
+  let line: Html;
+  if (ch.kind === "shared") line = html`${by} <span class="muted">shared this project</span>`;
+  else if (ch.kind === "unshared") line = html`${by} <span class="muted">stopped sharing this project</span>`;
+  else if (ch.kind === "left") line = html`${by} <span class="muted">left the project</span>`;
+  else if (ch.kind === "moved_to_shared") line = html`${by} <span class="muted">made a private note shared:</span> ${ch.path ? html`<a href="${pageHref(slug, ch.path)}">${pageTitle(ch.path)}</a>` : ""}`;
+  else {
+    const did = ch.kind === "delete" ? "deleted" : ch.kind === "append" ? "added to" : ch.kind === "restore" ? "restored" : ch.version === 1 ? "created" : "edited";
+    line = html`${by} <span class="muted">${did}</span> ${ch.path ? page(ch.path, ch.version) : ""}`;
+  }
+  return html`<li><div class="item-main"><div>${line}</div><div class="item-sub">${at}</div></div></li>`;
+}
+
 /** The project shell: page list on the left, the current view on the right. */
-function shell(project: Project, pages: PageRow[], current: string | null, content: Html, wide = false): Html {
+export function shell(project: Project, pages: PageRow[], current: string | null, content: Html, wide: boolean, csrf: Html): Html {
   const { standard, topics } = sortPages(pages);
   const link = (p: PageRow) =>
-    html`<li><a href="${pageHref(project.slug, p.path)}"${p.path === current ? raw(' aria-current="page"') : ""}>${icon(p.path.startsWith("topics/") ? "topic" : "page")}<span>${pageTitle(p.path)}</span></a></li>`;
+    html`<li><a href="${pageHref(project.slug, p.path)}"${p.path === current ? raw(' aria-current="page"') : ""}>${icon(p.path.startsWith("topics/") ? "topic" : "page")}<span>${pageTitle(p.private ? p.path.slice(3) : p.path)}</span>${p.private ? html`<span class="tag">only you</span>` : ""}</a></li>`;
+  const sharingOn = project.sharing !== undefined;
+  const role = project.sharing?.role ?? null;
   return html`<div class="shell">
-    <aside class="side" aria-label="${project.name}">
+    <aside class="side" aria-label="${shown(project)}">
       <div class="side-head">
         <a class="back" href="/projects">${icon("back")} Projects</a>
-        <h1>${project.name}</h1>
+        <h1>${shown(project)}${project.sharing ? html`<span class="label-suffix">${shareSuffix(project)}</span>` : ""}</h1>
         ${project.description ? html`<p>${project.description}</p>` : ""}
       </div>
       <nav aria-label="Pages">
@@ -107,10 +139,21 @@ function shell(project: Project, pages: PageRow[], current: string | null, conte
         </ul>
       </nav>
       <div class="side-actions">
+        ${sharingOn ? html`<a href="/projects/${project.slug}/changes"${current === "changes" ? raw(' aria-current="page"') : ""}>${icon("history")} Changes</a>` : ""}
+        ${project.sharing === null ? html`<a href="/share?projects=${project.slug}">${icon("link")} Share…</a>` : ""}
+        ${role === "owner" ? html`<a href="/projects/${project.slug}/unshare">${icon("link")} Stop sharing</a>` : ""}
+        ${role === "member" ? html`<a href="/projects/${project.slug}/leave">${icon("back")} Leave</a>` : ""}
         <a href="/projects/${project.slug}/skills">${icon("page")} Skills for this project</a>
         <a href="/projects/${project.slug}/export.zip">${icon("download")} Download as zip</a>
-        <a class="danger-link" href="/projects/${project.slug}/delete">${icon("trash")} Delete project</a>
+        ${role === "member" ? "" : html`<a class="danger-link" href="/projects/${project.slug}/delete">${icon("trash")} Delete project</a>`}
       </div>
+      ${role === "member"
+        ? ""
+        : html`<form class="group-field" method="post" action="/projects/regroup">
+            ${csrf}<input type="hidden" name="projects" value="${project.slug}" /><input type="hidden" name="from" value="project" />
+            <label for="group-${project.slug}">Group</label>
+            <div class="row"><input id="group-${project.slug}" type="text" name="group" maxlength="100" value="${project.group}" placeholder="No group" /><button type="submit" class="btn-sm secondary">Save</button></div>
+          </form>`}
     </aside>
     <section class="doc${wide ? " doc-wide" : ""}">${content}</section>
   </div>`;
@@ -120,18 +163,29 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
   const { service, limiter, config } = deps;
   const writeRule = { limit: config.webRateLimit, windowS: 60 };
 
+  /** The browser writes a private note as a private note and everything else as shared (a shared project asks which). */
+  const audienceFor = (path: string) => (config.sharing ? { for: isPrivatePath(path) ? ("me" as const) : ("shared" as const) } : undefined);
+
   async function projectAndPages(c: C, slug: string) {
     return service.getProjectPages(c.get("user")!.id, slug);
   }
 
   // ---------- projects index ----------
 
-  app.get("/projects", async (c) => {
-    const gate = h.requireUser(c);
-    if (gate) return gate;
+  const expired = (c: C) =>
+    h.view(
+      c,
+      "This form expired",
+      html`<div><p class="code">403</p><h1>This form expired</h1><p>Reload the page and try again.</p><div class="actions"><a class="btn" href="/projects">Go back</a></div></div>`,
+      403,
+      "status",
+    );
+
+  async function projectsPage(c: C, opts: { error?: string | Html; status?: Status } = {}) {
     const userId = c.get("user")!.id;
+    const sharing = config.sharing;
     const [projects, activity] = await Promise.all([service.listProjectSummaries(userId), service.recentActivity(userId, 12)]);
-    const done = FLASHES[c.req.query("done") ?? ""];
+    const done = opts.error ? { kind: "error" as const, text: opts.error } : FLASHES[c.req.query("done") ?? ""];
     if (!projects.length) {
       return h.view(
         c,
@@ -150,25 +204,71 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
             <a class="btn btn-quiet" href="/projects/new">Create a project here</a>
           </div>
         </div>`,
+        opts.status ?? 200,
       );
     }
-    const tiles = projects.map(
-      (p) => html`<li>
+    const tile = (p: (typeof projects)[number]) => html`<li>
         <a class="tile" href="/projects/${p.slug}">
-          <h2>${p.name}</h2>
+          <h2>${shown(p)}${p.sharing ? html`<span class="label-suffix">${shareSuffix(p)}</span>` : ""}</h2>
           <p>${p.description || html`<span class="mono">${p.slug}</span>`}</p>
           <div class="meta"><span>${p.pages} pages</span><span>Updated ${ago(p.updatedAt)}</span></div>
         </a>
-      </li>`,
-    );
+      </li>`;
+    const mine = projects.filter((p) => p.sharing?.role !== "member");
+    const theirs = projects.filter((p) => p.sharing?.role === "member");
+    // Alphabetical by group, projects with no group last.
+    const groups = new Map<string, typeof projects>();
+    for (const p of mine) groups.set(p.group, [...(groups.get(p.group) ?? []), p]);
+    const names = [...groups.keys()].filter(Boolean).sort((x, y) => x.localeCompare(y));
+    const grouped = names.length > 0;
+    const section = (name: string) => {
+      const list = groups.get(name)!;
+      return html`<section class="group">
+        ${grouped
+          ? html`<h2 class="group-head">${name || "No group"}${sharing && name ? html` <a class="btn btn-sm btn-quiet" href="/share?group=${encodeURIComponent(name)}">Share this group…</a>` : ""}</h2>`
+          : ""}
+        <ul class="grid">${list.map(tile)}</ul>
+      </section>`;
+    };
+    const owners = new Map<string, { name: string; list: typeof projects }>();
+    for (const p of theirs) {
+      const id = p.sharing!.otherUserId;
+      owners.set(id, { name: cleanName(p.sharing!.otherName), list: [...(owners.get(id)?.list ?? []), p] });
+    }
+    const sharedWithMe = theirs.length
+      ? html`<section class="group shared-with-me">
+          <h2 class="group-head">Shared with me</h2>
+          ${[...owners.values()]
+            .sort((x, y) => x.name.localeCompare(y.name))
+            .map((o) => html`<h3 class="owner-head">${o.name}</h3><ul class="grid">${o.list.map(tile)}</ul>`)}
+        </section>`
+      : "";
+    const regroup = mine.length
+      ? html`<details class="regroup">
+          <summary>Put projects in a group</summary>
+          <form method="post" action="/projects/regroup" class="card stack">
+            ${h.csrfField(c)}
+            <fieldset class="stack"><legend class="sr">Projects</legend>
+              ${mine.map((p) => html`<label><input type="checkbox" name="projects" value="${p.slug}" /> ${shown(p)}${p.group ? html` <span class="muted">(${p.group})</span>` : ""}</label>`)}
+            </fieldset>
+            <div class="field">
+              <label for="regroup-group">Group</label>
+              <input id="regroup-group" type="text" name="group" maxlength="100" list="group-names" placeholder="Acme Ltd" />
+              <datalist id="group-names">${names.map((n) => html`<option value="${n}"></option>`)}</datalist>
+              <p class="hint">A company or a theme. Leave it empty to take the chosen projects out of their group.</p>
+            </div>
+            <div class="form-actions"><button type="submit">Move projects</button></div>
+          </form>
+        </details>`
+      : "";
     const feed = activity.length
       ? html`<ol class="feed">
           ${activity.map(
             (a) => html`<li>
               <div class="item-main">
-                <div>${who(a.actor)} <span class="muted">${verb(a.via, a.deleted, a.version)}</span>
+                <div>${sharing ? whoBy(a.person, a.actor) : who(a.actor)} <span class="muted">${verb(a.via, a.deleted, a.version)}</span>
                   ${a.live && !a.deleted ? html`<a href="${pageHref(a.project, a.path)}">${pageTitle(a.path)}</a>` : html`<span>${pageTitle(a.path)}</span>`}</div>
-                <div class="item-sub">${a.projectName} · ${ago(a.createdAt)}</div>
+                <div class="item-sub">${sharing ? cleanName(a.projectName, 200) : a.projectName} · ${ago(a.createdAt)}</div>
               </div>
             </li>`,
           )}
@@ -183,13 +283,48 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
           <div class="actions"><a class="btn btn-quiet" href="/projects/new">${icon("plus")} New project</a></div>
         </div>
         <div class="projects">
-          <ul class="grid">${tiles}</ul>
+          <div>
+            ${[...names, ...(groups.has("") ? [""] : [])].map(section)}
+            ${sharedWithMe}
+            ${regroup}
+          </div>
           <aside aria-labelledby="recent">
             <div class="aside-title"><h2 id="recent">Recent changes</h2></div>
             ${feed}
           </aside>
         </div>`,
+      opts.status ?? 200,
     );
+  }
+
+  app.get("/projects", async (c) => h.requireUser(c) ?? projectsPage(c));
+
+  // Move projects to a group, several at once. Only the owner of a project can; if any chosen
+  // project is not yours, nothing is changed.
+  app.post("/projects/regroup", async (c) => {
+    const gate = h.requireUser(c);
+    if (gate) return gate;
+    const form = await c.req.parseBody({ all: true });
+    if (!csrfOk(c, str(form._csrf))) return expired(c);
+    const userId = c.get("user")!.id;
+    const given = [form.projects, form["projects[]"]].flatMap((v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]));
+    const slugs = [...new Set(given.filter((v): v is string => typeof v === "string"))];
+    if (!slugs.length) return projectsPage(c, { error: "Choose at least one project.", status: 422 });
+    const group = str(form.group).trim();
+    const mine = await service.listProjects(userId);
+    for (const slug of slugs) {
+      const p = mine.find((x) => x.slug === slug);
+      if (!p) throw new AppError(404, "not_found", "No such project.");
+      if (p.sharing?.role === "member") return projectsPage(c, { error: "Only the owner of a project can change its group. Nothing was changed.", status: 403 });
+    }
+    try {
+      for (const slug of slugs) await service.updateProject(userId, slug, { group });
+    } catch (err) {
+      if (err instanceof AppError && err.status === 422) return projectsPage(c, { error: writeFailure(err), status: 422 });
+      throw err;
+    }
+    const one = slugs.length === 1 && str(form.from) === "project";
+    return c.redirect(one ? `/projects/${slugs[0]}?done=regrouped` : "/projects?done=regrouped", 302);
   });
 
   // ---------- new project ----------
@@ -240,23 +375,33 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
 
   // ---------- reading a page ----------
 
-  async function readPage(c: C, slug: string, path: string) {
+  /** Who made a change: with sharing on, the person as well as the agent. */
+  const by = (person: string | null, actor: string | null) => (config.sharing ? whoBy(person, actor) : who(actor));
+
+  /** "only you" on a private note's header, with sharing on. */
+  const onlyYou = (path: string) => (config.sharing && isPrivatePath(path) ? html`<span class="tag">only you</span>` : "");
+
+  async function readPage(c: C, slug: string, path: string, before: Html | "" = "") {
     const userId = c.get("user")!.id;
     const [{ project, pages }, page] = await Promise.all([projectAndPages(c, slug), service.getPage(userId, slug, path)]);
     const meta = pages.find((p) => p.path === path);
     const done = FLASHES[c.req.query("done") ?? ""];
     const empty = !page.content.trim() || page.content.trim().split("\n").every((l) => /^#|^\s*$|^<!--/.test(l));
-    const body = html`${flash(done)}
+    const private_ = config.sharing && isPrivatePath(path);
+    const body = html`${flash(done)}${before}
       <header class="doc-head">
         <div>
           <div class="path">${path}</div>
           <div class="meta">
+            ${project.sharing && !private_ ? html`<span>${shown(project)}${shareSuffix(project)}</span>` : ""}
+            ${onlyYou(path)}
             ${meta?.lastActor ? html`<span>${who(meta.lastActor)}</span>` : ""}
             <span>${ago(page.updatedAt)}</span>
             <span>Version ${page.version}</span>
           </div>
         </div>
         <div class="actions">
+          ${private_ ? html`<a class="btn btn-sm btn-quiet" href="/projects/${slug}/pages/${path}/make-shared">Make shared…</a>` : ""}
           <a class="btn btn-sm btn-quiet" href="${pageHref(slug, path, "history")}">${icon("history")} History</a>
           <a class="btn btn-sm" href="${pageHref(slug, path, "edit")}">${icon("edit")} Edit</a>
         </div>
@@ -264,13 +409,27 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
       ${DESCRIPTIONS[path] && empty ? html`<p class="muted" style="margin-block-end:1rem">${DESCRIPTIONS[path]}</p>` : ""}
       <article class="prose">${raw(renderMarkdown(page.content))}</article>
       ${empty ? html`<div class="prose-empty" style="margin-block-start:1.5rem">Nothing here yet. Tell an agent “add this to Anywhere”, or <a href="${pageHref(slug, path, "edit")}">write it yourself</a>.</div>` : ""}`;
-    return h.view(c, `${pageTitle(path)} · ${project.name}`, shell(project, pages, path, body), 200, "flush");
+    return h.view(c, `${pageTitle(path)} · ${project.name}`, shell(project, pages, path, body, false, h.csrfField(c)), 200, "flush");
   }
 
   app.get("/projects/:slug", async (c) => {
     const gate = h.requireUser(c);
     if (gate) return gate;
-    return readPage(c, c.req.param("slug"), "overview.md");
+    const slug = c.req.param("slug");
+    if (!config.sharing) return readPage(c, slug, "overview.md");
+    // What the other person changed since the viewer last looked, shown now and then marked as seen.
+    const userId = c.get("user")!.id;
+    const { changes } = await service.sinceLastSeen(userId, slug);
+    const since = changes.length
+      ? html`<section class="since" aria-labelledby="since-head">
+          <h2 id="since-head">Since you last looked</h2>
+          <ol class="feed">${changes.slice(0, 8).map((ch) => changeItem(slug, ch))}</ol>
+          <p class="small"><a href="/projects/${slug}/changes">${changes.length > 8 ? "See all changes" : "See the Changes page"}</a></p>
+        </section>`
+      : "";
+    const res = await readPage(c, slug, "overview.md", since);
+    await service.markSeen(userId, slug);
+    return res;
   });
 
   app.get("/projects/:slug/pages/*", async (c) => {
@@ -291,23 +450,26 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     c: C,
     slug: string,
     path: string,
-    opts: { content?: string; base?: number; conflict?: { by: string | null; version: number }; error?: string | Html } = {},
+    opts: { content?: string; base?: number; conflict?: { by: string | null; version: number; person?: string | null }; error?: string | Html } = {},
     status: Status = 200,
   ) {
     const userId = c.get("user")!.id;
     const [{ project, pages }, page] = await Promise.all([projectAndPages(c, slug), service.getPage(userId, slug, path)]);
     const meta = pages.find((p) => p.path === path);
+    const first = opts.conflict && config.sharing ? byLine(opts.conflict.person ?? null, opts.conflict.by) : null;
     const notice: Flash | null = opts.conflict
       ? {
           kind: "error",
-          text: html`${actorName(opts.conflict.by)} changed this page while you were editing (now version ${opts.conflict.version}). Your text is below. <a href="${pageHref(slug, path)}" target="_blank" rel="noopener">Open their version</a>, merge what you need, then save again.`,
+          text: first
+            ? html`${first} saved a newer version (now version ${opts.conflict.version}) while you were editing. Your text is below. <a href="${pageHref(slug, path)}" target="_blank" rel="noopener">Open their version</a>, merge what you need, then save again.`
+            : html`${actorName(opts.conflict.by)} changed this page while you were editing (now version ${opts.conflict.version}). Your text is below. <a href="${pageHref(slug, path)}" target="_blank" rel="noopener">Open their version</a>, merge what you need, then save again.`,
         }
       : opts.error
         ? { kind: "error", text: opts.error }
         : null;
     const body = html`<header class="doc-head">
         <div>
-          <div class="path">${path}</div>
+          <div class="path">${path} ${onlyYou(path)}</div>
           <h2>Editing ${pageTitle(path)}</h2>
         </div>
         ${!STANDARD_PAGES.includes(path as (typeof STANDARD_PAGES)[number])
@@ -328,7 +490,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
           </div>
         </div>
       </form>`;
-    return h.view(c, `Edit ${pageTitle(path)} · ${project.name}`, shell(project, pages, path, body, true), status, "flush");
+    return h.view(c, `Edit ${pageTitle(path)} · ${project.name}`, shell(project, pages, path, body, true, h.csrfField(c)), status, "flush");
   }
 
   app.get("/projects/:slug/edit/*", async (c) => {
@@ -350,14 +512,15 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
       return editPage(c, slug, path, { content, base, error: "Too many saves in a minute. Wait a moment and save again." }, 429);
     }
     try {
-      await service.putPage(c.get("user")!.id, slug, path, content, base, WEB);
+      await service.putPage(c.get("user")!.id, slug, path, content, base, WEB, audienceFor(path));
       return c.redirect(`${pageHref(slug, path)}?done=saved`, 302);
     } catch (err) {
       if (err instanceof AppError && err.code === "version_conflict") {
         const { pages } = await projectAndPages(c, slug);
         const now = pages.find((p) => p.path === path);
         if (!now) throw err;
-        return editPage(c, slug, path, { content, base: now.version, conflict: { by: now.lastActor, version: now.version } }, 409);
+        const saved = (err.extra.current ?? null) as { person?: string | null; actor?: string | null } | null;
+        return editPage(c, slug, path, { content, base: now.version, conflict: { by: saved?.actor ?? now.lastActor, version: now.version, person: saved?.person ?? null } }, 409);
       }
       if (err instanceof AppError && err.status === 422) return editPage(c, slug, path, { content, base, error: writeFailure(err) }, 422);
       throw err;
@@ -382,7 +545,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
         <textarea id="content" name="content" style="min-height:40vh">${opts.content ?? ""}</textarea>
         <div class="editor-bar"><span class="muted">Markdown.</span><div class="actions"><a class="btn btn-ghost" href="/projects/${slug}">Cancel</a><button type="submit">Create page</button></div></div>
       </form>`;
-    return h.view(c, `New topic · ${project.name}`, shell(project, pages, "new", body, true), status, "flush");
+    return h.view(c, `New topic · ${project.name}`, shell(project, pages, "new", body, true, h.csrfField(c)), status, "flush");
   }
 
   app.get("/projects/:slug/new-page", async (c) => h.requireUser(c) ?? newTopicPage(c, c.req.param("slug")));
@@ -397,7 +560,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     if (!csrfOk(c, form._csrf)) return newTopicPage(c, slug, { name, content, error: "This form expired. Try again." }, 403);
     const path = `topics/${name}.md`;
     try {
-      await service.putPage(c.get("user")!.id, slug, path, content, 0, WEB);
+      await service.putPage(c.get("user")!.id, slug, path, content, 0, WEB, audienceFor(path));
       return c.redirect(`${pageHref(slug, path)}?done=created`, 302);
     } catch (err) {
       if (err instanceof AppError && err.code === "version_conflict") return newTopicPage(c, slug, { name, content, error: `topics/${name}.md already exists. Pick another name.` }, 409);
@@ -423,7 +586,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
           <a class="btn btn-ghost" href="${pageHref(slug, path)}">Cancel</a>
         </form>
       </div>`;
-    return h.view(c, `Delete ${pageTitle(path)}`, shell(project, pages, path, body), 200, "flush");
+    return h.view(c, `Delete ${pageTitle(path)}`, shell(project, pages, path, body, false, h.csrfField(c)), 200, "flush");
   });
 
   app.post("/projects/:slug/delete-page/*", async (c) => {
@@ -434,7 +597,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     const form = await c.req.parseBody();
     if (!csrfOk(c, form._csrf)) return c.redirect(pageHref(slug, path, "delete-page"), 302);
     try {
-      await service.deletePage(c.get("user")!.id, slug, path, Number(str(form.baseVersion)), WEB);
+      await service.deletePage(c.get("user")!.id, slug, path, Number(str(form.baseVersion)), WEB, audienceFor(path));
     } catch (err) {
       if (err instanceof AppError && err.code === "version_conflict") return c.redirect(pageHref(slug, path, "delete-page"), 302);
       throw err;
@@ -470,7 +633,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
           <div class="row-card">
             <div>
               <h2>Version ${revision.version}</h2>
-              <div class="meta" style="margin-block-start:0.35rem">${who(revision.actor)}<span>${verb(revision.via, revision.deleted, revision.version)} this page</span><span>${ago(revision.createdAt)}</span></div>
+              <div class="meta" style="margin-block-start:0.35rem">${by(revision.person, revision.actor)}<span>${verb(revision.via, revision.deleted, revision.version)} this page</span><span>${ago(revision.createdAt)}</span></div>
             </div>
             <div class="actions">
               ${current !== null && revision.version !== current && !revision.deleted
@@ -491,7 +654,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
         </div>`;
     }
     const body = html`<header class="doc-head">
-        <div><div class="path">${path}</div><h2>History of ${pageTitle(path)}</h2></div>
+        <div><div class="path">${path} ${onlyYou(path)}</div><h2>History of ${pageTitle(path)}</h2></div>
         <a class="btn btn-sm btn-quiet" href="${pageHref(slug, path)}">${icon("back")} Back to page</a>
       </header>
       ${detail}
@@ -500,14 +663,14 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
           (r) => html`<li${r.version === current ? raw(' class="current"') : ""}>
             <a class="item" href="?v=${r.version}"${r.version === v ? raw(' aria-current="true"') : ""}>
               <span class="vnum">v${r.version}</span>
-              <div class="item-main"><div>${who(r.actor)} <span class="muted">${verb(r.via, r.deleted, r.version)} this page</span></div></div>
+              <div class="item-main"><div>${by(r.person, r.actor)} <span class="muted">${verb(r.via, r.deleted, r.version)} this page</span></div></div>
               <div class="item-end">${r.version === current ? html`<span class="tag">Current</span> ` : ""}${bytes(r.size)} · ${ago(r.createdAt)}</div>
             </a>
           </li>`,
         )}
       </ol>
       <p class="muted small" style="margin-block-start:1rem">The last ${config.limits.revisionsKept} versions of each page are kept.</p>`;
-    return h.view(c, `History · ${pageTitle(path)}`, shell(project, pages, path, body, true), 200, "flush");
+    return h.view(c, `History · ${pageTitle(path)}`, shell(project, pages, path, body, true, h.csrfField(c)), 200, "flush");
   });
 
   app.post("/projects/:slug/restore/:version/*", async (c) => {
@@ -520,7 +683,7 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     if (!csrfOk(c, form._csrf)) return c.redirect(`${pageHref(slug, path, "history")}?v=${version}`, 302);
     const userId = c.get("user")!.id;
     // A page restores to where it is: a private note stays the person's own, a shared page stays shared.
-    const audience = config.sharing ? { for: isPrivatePath(path) ? ("me" as const) : ("shared" as const) } : {};
+    const audience = audienceFor(path) ?? {};
     try {
       await service.restorePage(userId, slug, path, version, WEB, { ...audience, baseVersion: Number(str(form.baseVersion)) });
     } catch (err) {
