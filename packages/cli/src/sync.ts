@@ -4,9 +4,14 @@ export type RecordEntry = { version: number; sha256: string; mergeBase?: number 
 export type RemoteMeta = { version: number; sha256: string };
 
 const PAGE_PATH = /^[a-z0-9][a-z0-9-]{0,62}(\/[a-z0-9][a-z0-9-]{0,62})?\.md$/;
+/** A private note on a server with sharing: `me/` and then a page path that is not itself under `me/`. */
+const PRIVATE_PREFIX = "me/";
 const STANDARD = new Set(["overview.md", "plan.md", "where.md", "rules.md", "decisions.md", "open-questions.md", "ideas.md", "log.md"]);
 
-export const isPagePath = (p: string): boolean => PAGE_PATH.test(p);
+export const isPrivatePath = (p: string): boolean => p.startsWith(PRIVATE_PREFIX);
+export const isPagePath = (p: string): boolean =>
+  PAGE_PATH.test(p) ||
+  (isPrivatePath(p) && PAGE_PATH.test(p.slice(PRIVATE_PREFIX.length)) && !isPrivatePath(p.slice(PRIVATE_PREFIX.length)));
 export const isStandardPage = (p: string): boolean => STANDARD.has(p);
 
 /** Local hash (sha256 hex) or null when the file does not exist. */

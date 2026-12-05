@@ -37,6 +37,8 @@ export interface Config {
    * browser with a one-time link and agents use a token from an owner-only file. See src/local.ts.
    */
   local: boolean;
+  /** Sharing a project with another person (ANYWHERE_SHARING=on). Always off in local mode. */
+  sharing: boolean;
   /** Where local mode keeps its database and token files. Default ~/.anywhere. */
   home: string;
   /** The address to listen on. Local mode allows loopback addresses only. */
@@ -201,6 +203,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!!githubId !== !!githubSecret) throw new ConfigError("Set both GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to offer sign-in with GitHub, or neither.");
   return {
     local,
+    sharing: !local && env.ANYWHERE_SHARING?.trim().toLowerCase() === "on",
     home,
     host,
     baseUrl,

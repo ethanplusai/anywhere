@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { guardBearer } from "../auth/guard.js";
 import { mcpUrl, resourceMetadataUrl, type Deps } from "../deps.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { buildMcpServer } from "./server.js";
+import { buildMcpServer, instructionsFor } from "./server.js";
 import { handleModern, modernRequest } from "./modern.js";
 import { personalSkill, SKILLS } from "./skills.js";
 
@@ -62,14 +62,19 @@ export function mcpHandler(deps: Deps) {
           headers.set("mcp-protocol-version", LATEST_PROTOCOL_VERSION);
           headers.delete("mcp-session-id");
           return run(new Request(c.req.raw.url, { method: "POST", headers, body: JSON.stringify(message) }));
-        }, async () => [...SKILLS, ...(skillsOnDisk ? [] : (await deps.skills.served(userId, { mode: "always" })).map(personalSkill))]);
+        }, async () => [...SKILLS, ...(skillsOnDisk ? [] : (await deps.skills.served(userId, { mode: "always" })).map(personalSkill))], instructionsFor(config.sharing));
       }
       request = new Request(c.req.raw.url, { method: "POST", headers: c.req.raw.headers, body });
     }
     return run(request);
 
     async function run(req: Request): Promise<Response> {
-      const server = buildMcpServer(service, layout, userId, actor, { baseUrl: config.baseUrl, skills: deps.skills, skillsOnDisk });
+      const server = buildMcpServer(service, layout, userId, actor, {
+        baseUrl: config.baseUrl,
+        skills: deps.skills,
+        skillsOnDisk,
+        ...(config.sharing ? { sharing: true, collaborators: deps.collaborators, shareDrafts: deps.shareDrafts } : {}),
+      });
       // No sessionIdGenerator: stateless mode.
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await server.connect(transport);

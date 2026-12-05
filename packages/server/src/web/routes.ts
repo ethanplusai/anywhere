@@ -9,6 +9,8 @@ import { listGrants } from "../oauth/grants.js";
 import { AppError } from "../service/errors.js";
 import { registerAccountRoutes, settingsPage } from "./account.js";
 import { registerPageRoutes } from "./pages.js";
+import { registerChangeRoutes } from "./changes.js";
+import { registerCollaboratorRoutes } from "./collaborators.js";
 import { registerInstructionRoutes } from "./instructions.js";
 import { registerSkillRoutes } from "./skills.js";
 import { registerOnboarding } from "./onboarding.js";
@@ -45,6 +47,7 @@ async function viewWith(deps: Deps, c: C, title: string, body: Html, status: Sta
       siteUrl: deps.config.siteUrl,
       ...(banner ? { banner } : {}),
       report: !!user && !!deps.config.mail.supportEmail,
+      sharing: deps.config.sharing,
     }),
     status,
   );
@@ -116,6 +119,7 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
     if (err instanceof AppError && (err.status === 404 || err.status === 422)) {
       return statusPage(c as C, 404, "Not found", err.message);
     }
+    if (err instanceof AppError && err.code === "owner_only") return statusPage(c as C, 403, "Only the owner can do that", err.message);
     console.error("web error:", err);
     return statusPage(c as C, 500, "Something went wrong", "The server hit an error and did not finish. Nothing was changed. Try again in a moment.");
   });
@@ -193,6 +197,11 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
 
   // ---------- projects, pages, history, search ----------
 
+  // Before the page routes: "/projects/:slug/pages/me/*/make-shared" would otherwise read as a page.
+  if (config.sharing) {
+    registerCollaboratorRoutes(app, deps, { view, csrfField, requireUser });
+    registerChangeRoutes(app, deps, { view, csrfField, requireUser });
+  }
   registerPageRoutes(app, deps, { view, csrfField, requireUser });
   registerSkillRoutes(app, deps, { view, csrfField, requireUser });
   registerInstructionRoutes(app, deps, { view, csrfField, requireUser });

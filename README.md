@@ -104,6 +104,14 @@ History shows every kept version of a page, who made it and exactly what changed
 
 <img src="docs/images/history.png" alt="The history of a decisions page: version 4 by Claude with its added line highlighted, above the list of earlier versions." width="100%">
 
+### Sharing a project (optional)
+
+On a server used by more than one person, the person who runs it can turn on sharing by starting it with `ANYWHERE_SHARING=on`. It is off by default, and local mode never has it. With it off, nothing about sharing appears anywhere.
+
+With it on, two people who have added each other as collaborators can share a project with each other, one other person per project. Sharing happens only in the browser, after a recent sign-in, on a screen that says exactly what the other person will see; an agent can only draft a share for you to approve. The other person and their agents can then read, write, delete and restore the project's pages and download what they can see. Only the owner can rename, regroup, delete or share it.
+
+Each person can also keep private notes on a shared project, pages under `me/` that only they see. On a shared project every agent write says who it is for, `for: "shared"` or `for: "me"`. Every change records who made it and with which agent, and each project has a Changes page. Unsharing or leaving takes effect on the next request, and private notes move to a project of their own.
+
 ### Your own skills
 
 Skills keeps the instructions you want every agent to follow, such as how you deploy or how you write a release note. Write or paste a `SKILL.md` there, add any files that go with it, and publish. Claude and Claude Code load your skills over MCP the way they load the Anywhere skill. Other agents read them with `list_skills` and `get_skill`.

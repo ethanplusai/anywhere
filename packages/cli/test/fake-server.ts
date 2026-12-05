@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-const PAGE_PATH = /^[a-z0-9][a-z0-9-]{0,62}(\/[a-z0-9][a-z0-9-]{0,62})?\.md$/;
+const PAGE_PATH = /^(me\/)?[a-z0-9][a-z0-9-]{0,62}(\/[a-z0-9][a-z0-9-]{0,62})?\.md$/;
 const STANDARD: Record<string, string> = {
   "overview.md": "Overview",
   "decisions.md": "Decisions",
@@ -14,7 +14,16 @@ const STANDARD: Record<string, string> = {
 const sha = (s: string) => createHash("sha256").update(Buffer.from(s, "utf8")).digest("hex");
 
 type Stored = { content: string; version: number; updatedAt: string; deleted: boolean };
-type ProjectRec = { slug: string; name: string; description: string; updatedAt: string; pages: Map<string, Stored>; skillTags: string[] };
+type ProjectRec = {
+  slug: string;
+  name: string;
+  description: string;
+  updatedAt: string;
+  pages: Map<string, Stored>;
+  skillTags: string[];
+  /** Like the real server: absent with sharing off, null when not shared, set when shared. */
+  sharing?: { role: "owner" | "member"; otherName: string } | null;
+};
 export type SkillFile = { path: string; content: string };
 export type SkillRec = { version: number; mode: "always" | "library"; tags: string[]; enabled: boolean; files: SkillFile[] };
 
@@ -225,6 +234,15 @@ export class FakeServer {
     const cur = project.pages.get(rest);
     const live = cur && !cur.deleted ? cur : undefined;
 
+    // Like the real server: with sharing off any `for` is refused, and on a shared project every
+    // write must say who it is for.
+    const audience = method === "DELETE" ? url.searchParams.get("for") ?? undefined : (body as { for?: unknown } | undefined)?.for;
+    if (method !== "GET" && !append) {
+      if (audience !== undefined && project.sharing === undefined) return err(422, "invalid_body", 'Unknown option "for".');
+      if (audience === undefined && project.sharing) return err(422, "choose_audience", `This project is shared with ${project.sharing.otherName}.`);
+      if (audience !== undefined && audience !== (rest.startsWith("me/") ? "me" : "shared")) return err(422, "invalid_path", "Wrong audience for this path.");
+    }
+
     const conflict = () =>
       send(409, { error: { code: "version_conflict", message: "The page changed." }, current: live ? full(rest, live) : null });
 
@@ -286,4 +304,11 @@ const meta = (path: string, s: Stored) => ({
 });
 const full = (path: string, s: Stored) => ({ ...meta(path, s), content: s.content });
 const pagesOut = (p: ProjectRec) => [...p.pages].filter(([, s]) => !s.deleted).map(([path, s]) => meta(path, s));
-const projectOut = (p: ProjectRec) => ({ slug: p.slug, name: p.name, description: p.description, updatedAt: p.updatedAt, skillTags: p.skillTags });
+const projectOut = (p: ProjectRec) => ({
+  slug: p.slug,
+  name: p.name,
+  description: p.description,
+  updatedAt: p.updatedAt,
+  skillTags: p.skillTags,
+  ...(p.sharing !== undefined ? { sharing: p.sharing } : {}),
+});

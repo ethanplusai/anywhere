@@ -1,4 +1,5 @@
-import type { Briefing } from "../service/projects.js";
+import { cleanName } from "../service/names.js";
+import type { Briefing, Change, SinceLastSeen } from "../service/projects.js";
 
 /** The text under a `## heading` of a markdown page, up to the next heading of that level or above. */
 export function section(markdown: string, heading: string): string | null {
@@ -50,12 +51,88 @@ export function actorLabel(actor: string | null): string {
   return actor;
 }
 
+
+/**
+ * The one way a person's or agent's name reaches an agent: cleaned and in quotation marks, so it
+ * reads as a name and never as the server speaking. `quote: false` is for panels people read.
+ */
+export function showName(name: string, quote = true): string {
+  const clean = cleanName(name);
+  return quote ? `"${clean.replace(/"/g, "'")}"` : clean;
+}
+
+/**
+ * Who made a change, for shared projects: "Sam" via "ChatGPT", "Sam" in the browser, "Sam" via
+ * token "x", or the person alone.
+ */
+export function byWho(person: string | null, actor: string | null, quote = true): string {
+  const name = showName(person || "Someone", quote);
+  if (!actor) return name;
+  if (actor === "web") return `${name} in the browser`;
+  if (actor.startsWith("app:")) return `${name} via ${showName(actor.slice(4) || "Unnamed app", quote)}`;
+  if (actor.startsWith("token:")) return `${name} via token ${showName(actor.slice(6), quote)}`;
+  return `${name} via ${showName(actor, quote)}`;
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Tue 2 Dec", in UTC. */
+export function shortDay(iso: string): string {
+  const d = new Date(iso);
+  return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+function and(list: string[]): string {
+  return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+const DONE: Record<Change["kind"], string> = {
+  write: "changed",
+  append: "added to",
+  delete: "deleted",
+  restore: "restored",
+  moved_to_shared: "made a private note shared as",
+  shared: "shared the project",
+  unshared: "stopped sharing the project",
+  left: "left the project",
+};
+const MAX_PATHS = 5;
+
+/**
+ * One sentence on what the other person changed since the viewer last looked, oldest first:
+ * "Since Tue 2 Dec, Sam via ChatGPT changed plan.md and added to log.md." Null when nothing changed
+ * or they never looked. Names pages only, never their contents.
+ */
+export function sinceSummary(s: SinceLastSeen | undefined): string | null {
+  if (!s?.since || !s.changes.length) return null;
+  const people = new Map<string, Map<string, string[]>>();
+  for (const c of [...s.changes].reverse()) {
+    const who = byWho(c.person, c.actor);
+    const done = people.get(who) ?? new Map<string, string[]>();
+    people.set(who, done);
+    const paths = done.get(DONE[c.kind]) ?? [];
+    done.set(DONE[c.kind], paths);
+    if (c.path && !paths.includes(c.path)) paths.push(c.path);
+  }
+  const parts = [...people].map(([who, done]) => {
+    const acts = [...done].map(([verb, paths]) => {
+      if (!paths.length) return verb;
+      const shown = paths.slice(0, MAX_PATHS);
+      const more = paths.length - shown.length;
+      return `${verb} ${and(more ? [...shown, `${more} more page${more === 1 ? "" : "s"}`] : shown)}`;
+    });
+    return `${who} ${and(acts)}`;
+  });
+  return `Since ${shortDay(s.since)}, ${parts.join("; ")}.`;
+}
+
 /**
  * The resume briefing: what an agent needs to carry on, kept to roughly 400 to 700 tokens. Page
  * excerpts go between the data markers by the caller; this returns the excerpt text and the
  * instructions that sit outside them.
  */
-export function formatBriefing(b: Briefing, planTemplate: string): { excerpt: string; guidance: string } {
+export function formatBriefing(b: Briefing, planTemplate: string, opts: { people?: boolean } = {}): { excerpt: string; guidance: string } {
   const { pages } = b;
   const parts: string[] = [];
 
@@ -96,7 +173,12 @@ export function formatBriefing(b: Briefing, planTemplate: string): { excerpt: st
   if (b.recent.length) {
     parts.push(
       `RECENT CHANGES\n${b.recent
-        .map((r) => `- ${r.path} version ${r.version}, ${r.deleted ? "deleted" : r.via === "append" ? "added to" : "written"} by ${actorLabel(r.actor)} at ${r.createdAt.slice(0, 16).replace("T", " ")} UTC`)
+        .map((r) => {
+          // With sharing on, the person as well as the agent, and private notes marked.
+          const by = opts.people ? byWho(r.person, r.actor) : actorLabel(r.actor);
+          const path = opts.people && r.path.startsWith("me/") ? `${r.path} (only you)` : r.path;
+          return `- ${path} version ${r.version}, ${r.deleted ? "deleted" : r.via === "append" ? "added to" : r.via === "restore" && opts.people ? "restored" : "written"} by ${by} at ${r.createdAt.slice(0, 16).replace("T", " ")} UTC`;
+        })
         .join("\n")}`,
     );
   }

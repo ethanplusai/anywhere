@@ -3,6 +3,8 @@ import type { Db } from "./db/db.js";
 import type { Layout } from "./content/layout.js";
 import type { Service } from "./service/projects.js";
 import type { InstructionsService } from "./service/instructions.js";
+import type { CollaboratorsService } from "./service/collaborators.js";
+import type { ShareDraftsService } from "./service/share-drafts.js";
 import type { SkillService } from "./service/skills.js";
 import type { ConcurrencyGate, RateLimiter } from "./auth/ratelimit.js";
 import type { LocalSetup } from "./local.js";
@@ -21,6 +23,10 @@ export interface Deps {
   skills: SkillService;
   /** The person's main agent file. */
   instructions: InstructionsService;
+  /** People who share projects with each other. */
+  collaborators: CollaboratorsService;
+  /** Agents' drafts of shares, waiting for the person to approve them. */
+  shareDrafts: ShareDraftsService;
   /** Postgres-backed, so limits hold across instances. */
   limiter: RateLimiter;
   /** Concurrent authenticated requests per user in this process. */

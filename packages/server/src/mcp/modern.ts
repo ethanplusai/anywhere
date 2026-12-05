@@ -67,9 +67,15 @@ const ok = (r: RpcRequest, result: Json) => json(200, { jsonrpc: "2.0", id: r.id
 /**
  * Answers a 2026-07-28 request. `legacy` runs a request through the SDK server (as an older
  * client's request would be) and returns its response. `skills` gives the skills this person's
- * agents may load: the built-in one and their own published ones.
+ * agents may load: the built-in one and their own published ones. `instructions` are the server's
+ * (with sharing on they say more).
  */
-export async function handleModern(r: RpcRequest, legacy: (body: Json) => Promise<Response>, skills: () => Promise<Skill[]>): Promise<Response> {
+export async function handleModern(
+  r: RpcRequest,
+  legacy: (body: Json) => Promise<Response>,
+  skills: () => Promise<Skill[]>,
+  instructions: string = INSTRUCTIONS,
+): Promise<Response> {
   const meta = (r.params?._meta ?? {}) as Json;
   const version = meta[META_VERSION];
   if (r.method !== "server/discover" || version !== undefined) {
@@ -97,7 +103,7 @@ export async function handleModern(r: RpcRequest, legacy: (body: Json) => Promis
       return ok(r, {
         supportedVersions: [MODERN_VERSION],
         capabilities,
-        instructions: INSTRUCTIONS,
+        instructions,
         _meta: { "io.modelcontextprotocol/serverInfo": { name: "anywhere", version: SERVER_VERSION } },
       });
     }

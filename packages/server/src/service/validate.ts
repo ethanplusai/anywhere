@@ -13,8 +13,26 @@ export function isStandardPage(path: string): path is StandardPath {
   return (STANDARD_PAGES as readonly string[]).includes(path);
 }
 
-export function assertPath(path: string): void {
-  if (!PATH_RE.test(path)) {
+/** The prefix of a private note's path: `me/<page path>`. */
+export const PRIVATE_PREFIX = "me/";
+
+export function isPrivatePath(path: string): boolean {
+  return typeof path === "string" && path.startsWith(PRIVATE_PREFIX);
+}
+
+/** What follows `me/` in a private note: a page path that is not itself under `me/`. */
+function isNoteName(rest: string): boolean {
+  return PATH_RE.test(rest) && !isPrivatePath(rest);
+}
+
+/**
+ * A page path. With `privateNotes`, `me/` followed by any valid page path not itself under
+ * `me/` is accepted too (a private note: `me/topics/x.md`, never `me/me/x.md`); without it only ordinary paths are, as before sharing existed.
+ */
+export function assertPath(path: string, opts: { privateNotes?: boolean } = {}): void {
+  const ok =
+    typeof path === "string" && (PATH_RE.test(path) || (opts.privateNotes === true && isPrivatePath(path) && isNoteName(path.slice(PRIVATE_PREFIX.length))));
+  if (!ok) {
     throw new AppError(
       422,
       "invalid_path",

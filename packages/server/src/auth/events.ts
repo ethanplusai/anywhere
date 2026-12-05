@@ -22,7 +22,13 @@ export type EventKind =
   | "signed_out_everywhere"
   | "session_ended"
   | "export"
-  | "skill_published";
+  | "skill_published"
+  | "collaborator_requested"
+  | "collaborator_added"
+  | "collaborator_removed"
+  | "project_shared"
+  | "project_unshared"
+  | "share_drafted";
 
 export interface RequestPlace {
   device: string;
@@ -88,6 +94,17 @@ export async function recordEvent(db: Db, userId: string, kind: EventKind, detai
   ]);
 }
 
+/**
+ * Records an event on the account that uses `email`, if one does; nothing otherwise. One statement
+ * either way, so a caller that must not reveal whether an account exists runs the same work for both.
+ */
+export async function recordEventForEmail(db: Db, email: string, kind: EventKind, detail: string): Promise<void> {
+  await db.query(
+    "INSERT INTO security_events (id, user_id, kind, detail, device, ip) SELECT $1, id, $3, $4, '', '' FROM users WHERE lower(email) = lower($2)",
+    [newId(), email.trim(), kind, detail.slice(0, 200)],
+  );
+}
+
 export async function listEvents(db: Db, userId: string, limit = 50): Promise<SecurityEvent[]> {
   const rows = await db.query<{ id: string; kind: EventKind; detail: string; device: string; ip: string; created_at: Date }>(
     "SELECT id, kind, detail, device, ip, created_at FROM security_events WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
@@ -130,5 +147,18 @@ export function eventLabel(e: Pick<SecurityEvent, "kind" | "detail">): string {
       return "Downloaded all projects";
     case "skill_published":
       return `Published skill “${d}”`;
+    // Sharing notices carry their whole sentence, with names already cleaned.
+    case "collaborator_requested":
+      return d || "Someone asked to be your collaborator";
+    case "collaborator_added":
+      return d || "Added a collaborator";
+    case "collaborator_removed":
+      return d || "Removed a collaborator";
+    case "project_shared":
+      return d || "Shared a project";
+    case "project_unshared":
+      return d || "A project stopped being shared";
+    case "share_drafted":
+      return d ? `An agent drafted: ${d}` : "An agent drafted a share";
   }
 }

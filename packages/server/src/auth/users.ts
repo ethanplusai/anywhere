@@ -1,6 +1,7 @@
 import type { Db } from "../db/db.js";
 import { AppError } from "../service/errors.js";
 import { newId } from "./crypto.js";
+import { hasHiddenChars } from "../service/names.js";
 
 export interface User {
   id: string;
@@ -86,4 +87,27 @@ export async function unlinkGithub(db: Db, userId: string): Promise<void> {
 /** Deletes the account; every project, page, revision, session, token, passkey and grant cascades with it. */
 export async function deleteUser(db: Db, userId: string): Promise<void> {
   await db.query("DELETE FROM users WHERE id = $1", [userId]);
+}
+
+/** What a collaborator sees instead of an email: 1 to 60 characters, no control or invisible characters. */
+export async function setDisplayName(db: Db, userId: string, name: string): Promise<void> {
+  name = name.trim();
+  // Others see this name, and so do their agents: no control characters (C0 or C1), and no
+  // invisible bidi or zero-width characters that could make it read as something else.
+  if (!name || [...name].length > 60 || hasHiddenChars(name)) {
+    throw new AppError(422, "invalid_name", "Use 1 to 60 characters for your name, with no control or invisible characters.");
+  }
+  await db.query("UPDATE users SET display_name = $2 WHERE id = $1", [userId, name]);
+}
+
+/** The person's display name, or an empty string when they have not set one. */
+export async function getDisplayName(db: Db, userId: string): Promise<string> {
+  const rows = await db.query<{ display_name: string }>("SELECT display_name FROM users WHERE id = $1", [userId]);
+  return rows[0]?.display_name ?? "";
+}
+
+/** The display name, or the email when there is none. */
+export async function nameOrEmail(db: Db, userId: string): Promise<string> {
+  const rows = await db.query<{ display_name: string; email: string }>("SELECT display_name, email FROM users WHERE id = $1", [userId]);
+  return rows[0] ? rows[0].display_name || rows[0].email : "";
 }

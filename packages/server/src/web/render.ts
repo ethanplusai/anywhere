@@ -4,6 +4,7 @@ import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { Marked } from "marked";
 import sanitizeHtml from "sanitize-html";
+import { cleanName } from "../service/names.js";
 import { AGENT_LOGOS } from "./logos.generated.js";
 import { STYLE } from "./style.js";
 
@@ -84,6 +85,25 @@ export function who(actor: string | null): HtmlEscapedString {
   return html`<span class="who">${badge}${name}</span>` as HtmlEscapedString;
 }
 
+/**
+ * "Sam via ChatGPT": the person and the agent they used, or just the person when they used the
+ * browser. Names other people chose are cleaned. Without a person, as `who`.
+ */
+export function byLine(person: string | null, actor: string | null): string | null {
+  if (!person) return null;
+  const agent = actor && actor !== "web" && actor !== "anywhere" ? cleanName(actorName(actor)) : null;
+  return agent ? `${cleanName(person)} via ${agent}` : cleanName(person);
+}
+
+/** A small label for who made a change, naming the person as well when it is known. */
+export function whoBy(person: string | null, actor: string | null): HtmlEscapedString {
+  const line = byLine(person, actor);
+  if (!line) return who(actor);
+  const id = actor?.startsWith("app:") ? logoFor(actorName(actor)) : actor?.startsWith("token:") ? "mcp" : null;
+  const badge = id ? logo(id) : html`<span class="dot">${line.slice(0, 1).toUpperCase()}</span>`;
+  return html`<span class="who">${badge}${line}</span>` as HtmlEscapedString;
+}
+
 /** A square badge for a connected app: its logo when it is a known agent, its initial otherwise. */
 export function appBadge(name: string | null): HtmlEscapedString {
   const label = name ?? "Unnamed app";
@@ -94,6 +114,7 @@ export function appBadge(name: string | null): HtmlEscapedString {
 export function verb(via: string, deleted: boolean, version: number): string {
   if (deleted || via === "delete") return "deleted";
   if (via === "append") return "added to";
+  if (via === "restore") return "restored";
   return version === 1 ? "created" : "edited";
 }
 
@@ -245,6 +266,8 @@ export interface LayoutOptions {
   banner?: Html;
   /** Signed-in pages offer this when the server has an address for problem reports. */
   report?: boolean;
+  /** The server has sharing on: the nav shows Collaborators. */
+  sharing?: boolean;
 }
 
 export function layout(title: string, body: Html, opts: LayoutOptions = {}): Html {
@@ -253,7 +276,8 @@ export function layout(title: string, body: Html, opts: LayoutOptions = {}): Htm
     href === "/account" ? SETTINGS_PATHS.some((p) => here === p || here.startsWith(`${p}/`)) : here === href || here.startsWith(`${href}/`) || (href === "/projects" && here === "/search");
   const current = (href: string) => (isCurrent(href) ? raw(` aria-current="page"`) : "");
   const signedIn = !!opts.user;
-  const nav = signedIn ? html`<nav aria-label="Main">${NAV.map(([href, label]) => html`<a href="${href}"${current(href)}>${label}</a>`)}</nav>` : "";
+  const links = opts.sharing ? [...NAV.slice(0, 3), ["/collaborators", "Collaborators"] as const, ...NAV.slice(3)] : NAV;
+  const nav = signedIn ? html`<nav aria-label="Main">${links.map(([href, label]) => html`<a href="${href}"${current(href)}>${label}</a>`)}</nav>` : "";
   const end = signedIn
     ? html`<form class="bar-search" role="search" action="/search" method="get">
           ${icon("search")}<label class="sr" for="bar-q">Search all projects</label>

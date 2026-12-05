@@ -1,5 +1,5 @@
 import type { Briefing } from "../service/projects.js";
-import { actorLabel, clip, items, section } from "./briefing.js";
+import { actorLabel, byWho, clip, items, section, showName } from "./briefing.js";
 
 /*
  * The in-chat app: Anywhere's own interface, drawn inside the conversation (MCP Apps, extension
@@ -37,6 +37,8 @@ export interface BoardPanelData {
     pages: number;
     updatedAt: string;
     lastBy: string;
+    /** With sharing on, for a shared project: "shared with Sam" or "shared by Ethan". */
+    sharing?: string;
   }[];
   recent: { project: string; projectName: string; path: string; who: string; action: string; at: string }[];
 }
@@ -50,12 +52,14 @@ export interface PagePanelData {
   updatedAt: string;
   html: string;
   url: string | null;
+  /** With sharing on: "only you" for a private note, "shared with Sam" on a shared project. */
+  audience?: string;
 }
 
 /** What the project card draws. Short on purpose: the pages themselves are one tool call away. */
 export interface ProjectPanelData {
   kind: "project";
-  project: { name: string; slug: string; description: string; url: string | null };
+  project: { name: string; slug: string; description: string; url: string | null; sharing?: string };
   plan: { filled: boolean; goal: string; done: number; total: number; now: string[]; next: string[]; blocked: string[] };
   decisions: string[];
   questions: string[];
@@ -65,6 +69,31 @@ export interface ProjectPanelData {
 
 export const who = actorLabel;
 
+/**
+ * 'shared with "Sam"' (the owner's view) or 'shared by "Ethan"' (the member's); null when not
+ * shared. The name is cleaned, and quoted for agents; panels pass `quote: false`.
+ */
+export function sharedLabel(p: { sharing?: { role: "owner" | "member"; otherName: string } | null }, quote = true): string | null {
+  if (!p.sharing) return null;
+  return `${p.sharing.role === "owner" ? "shared with" : "shared by"} ${showName(p.sharing.otherName, quote)}`;
+}
+
+/**
+ * A share an agent drafted, for the person to review. Every word comes from the server, so the
+ * page carries no wording of its own about sharing. Approving happens in the browser only.
+ */
+export interface DraftPanelData {
+  kind: "draft";
+  title: string;
+  /** The same warning the Share screen gives, one paragraph each. */
+  warning: string[];
+  listTitle: string;
+  projects: string[];
+  url: string;
+  /** The button's words. */
+  action: string;
+}
+
 const lines = (text: string | null, max: number) => (text ? items(text).slice(0, max).map((l) => clip(l, 180)) : []);
 
 export function projectPanelData(
@@ -72,6 +101,7 @@ export function projectPanelData(
   planTemplate: string,
   baseUrl: string | null,
   pages: { path: string; updatedAt: string; lastActor: string | null }[] = [],
+  opts: { people?: boolean } = {},
 ): ProjectPanelData {
   const plan = b.pages["plan.md"]?.content ?? "";
   const filled = Boolean(plan.trim()) && plan.trim() !== planTemplate.trim();
@@ -89,6 +119,7 @@ export function projectPanelData(
       slug: b.project.slug,
       description: b.project.description ?? "",
       url: baseUrl ? `${baseUrl}/projects/${b.project.slug}` : null,
+      ...(sharedLabel(b.project, false) ? { sharing: sharedLabel(b.project, false)! } : {}),
     },
     plan: {
       filled,
@@ -103,7 +134,7 @@ export function projectPanelData(
     questions: lines(b.pages["open-questions.md"]?.content ?? "", 4),
     changes: b.recent.slice(0, 5).map((r) => ({
       path: r.path,
-      who: actorLabel(r.actor),
+      who: opts.people ? byWho(r.person, r.actor, false) : actorLabel(r.actor),
       action: r.deleted ? "deleted" : r.via === "append" ? "added to" : "wrote",
       at: r.createdAt,
     })),
@@ -434,7 +465,7 @@ function board(d) {
   function projectRow(p) {
     var b = el("button", "row" + (p.status === "paused" ? " paused" : ""));
     b.appendChild(el("span", "name", p.name));
-    b.appendChild(el("span", "meta", p.pages + (p.pages === 1 ? " page" : " pages") + " \\u00b7 " + ago(p.updatedAt)));
+    b.appendChild(el("span", "meta", p.pages + (p.pages === 1 ? " page" : " pages") + " \\u00b7 " + ago(p.updatedAt) + (p.sharing ? " \\u00b7 " + p.sharing : "")));
     b.appendChild(el("span", "desc", p.description || "No description yet"));
     b.onclick = function () { showProject(p.slug, p.name); };
     return b;
@@ -479,6 +510,7 @@ function project(d) {
   var app = shell([{ text: d.project.name }], d.project.url);
   var head = section();
   head.appendChild(el("h1", "", d.project.name));
+  if (d.project.sharing) head.appendChild(el("p", "meta", d.project.sharing));
   if (d.project.description) head.appendChild(el("p", "lead", d.project.description));
   if (d.plan.filled && (d.plan.goal || d.plan.total)) {
     if (d.plan.goal) { var g = el("p", "lead", d.plan.goal); g.style.color = "var(--text)"; head.appendChild(g); }
@@ -537,7 +569,7 @@ function page(d) {
     { text: d.path, mono: true },
   ], d.url);
   var meta = section();
-  meta.appendChild(el("p", "meta", "Version " + d.version + " \\u00b7 changed " + ago(d.updatedAt)));
+  meta.appendChild(el("p", "meta", "Version " + d.version + " \\u00b7 changed " + ago(d.updatedAt) + (d.audience ? " \\u00b7 " + d.audience : "")));
   app.appendChild(meta);
   var body = section("", "scroll");
   var prose = el("article", "prose");
@@ -675,7 +707,27 @@ function picker(d) {
   return app;
 }
 
-var VIEWS = { board: board, project: project, page: page, picker: picker };
+// A drafted share: what it would do, and a link to approve it in the browser, never a way to
+// approve it here. The words all come from the server.
+function draft(d) {
+  var app = shell([{ text: d.title }], null);
+  var head = section();
+  head.appendChild(el("h1", "", d.title));
+  (d.warning || []).forEach(function (w) { head.appendChild(el("p", "lead", w)); });
+  app.appendChild(head);
+  app.appendChild(list(d.listTitle, d.projects, "", ""));
+  var foot = el("div", "foot");
+  foot.style.borderBlockStart = "1px solid var(--line)";
+  var acts = el("div", "acts");
+  var open = el("button", "sm", d.action);
+  open.onclick = function () { openLink(d.url); };
+  acts.appendChild(open);
+  foot.appendChild(acts);
+  app.appendChild(foot);
+  return app;
+}
+
+var VIEWS = { board: board, project: project, page: page, picker: picker, draft: draft };
 function render(d) {
   var view = VIEWS[d && d.kind];
   if (!view) return;

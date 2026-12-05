@@ -13,6 +13,8 @@ import { SKILL_LIMITS } from "./skills/bundle.js";
 import { oauthRoutes } from "./oauth/routes.js";
 import { webRoutes } from "./web/routes.js";
 import { createService } from "./service/projects.js";
+import { createCollaboratorsService } from "./service/collaborators.js";
+import { createShareDraftsService } from "./service/share-drafts.js";
 import { createInstructionsService } from "./service/instructions.js";
 import { createSkillService } from "./service/skills.js";
 import { purgeExpired } from "./db/maintenance.js";
@@ -58,9 +60,11 @@ export function createApp(options: AppOptions) {
     db: options.db,
     config: options.config,
     layout,
-    service: createService(options.db, layout, options.config.limits),
+    service: createService(options.db, layout, options.config.limits, { sharing: options.config.sharing }),
     skills: createSkillService(options.db, options.config.limits),
     instructions: createInstructionsService(options.db, options.config.limits),
+    collaborators: createCollaboratorsService(options.db),
+    shareDrafts: createShareDraftsService(options.db),
     limiter: new RateLimiter(options.db),
     userGate: new ConcurrencyGate(options.config.maxConcurrentPerUser),
     fetch: options.fetch,

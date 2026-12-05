@@ -6,6 +6,27 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Optional sharing, for servers used by more than one person, turned on with
+  `ANYWHERE_SHARING=on` (off by default, never in local mode). People add each other as
+  collaborators and share a project with one collaborator, in the browser and after a recent
+  sign-in. Agents can only draft a share (`propose_share`) for the person to approve.
+- On a shared project, the owner can do everything; the other person can read, write, delete and
+  restore shared pages and export what they see. Renaming, regrouping, deleting, sharing and
+  unsharing are the owner's: others get `403 owner_only`. Someone who left or was removed gets
+  `404 not_shared` ("This project is no longer shared with you.").
+- Private notes: pages under `me/` that only their author sees, everywhere (pages, history,
+  Changes, search, export, briefings and panels).
+- Every page write on a shared project names its audience with `for: "shared"` or `for: "me"`
+  (`?for=` on `DELETE`); without it nothing is written and the answer is `422 choose_audience`.
+- Every revision records the person as well as the agent, and a `409 version_conflict` names them
+  in `current.person` and `current.actor`. Each project has a Changes timeline, and the project page
+  shows what the other person changed since you last looked.
+- The projects list groups projects, with "Shared with me" as its own section, and the owner can
+  move several projects to a group at once.
+- A test calls every project route and tool as the owner, a member, a former member and a stranger,
+  and fails if a new project route is not in its table.
+- `anywr push` says who each write is for on a shared project (`me/` paths for the person, the rest
+  shared) and never sends `for` otherwise, and private notes in a folder (`me/topics/x.md`) sync.
 - The MCP endpoint also speaks MCP revision 2026-07-28 (`server/discover`, the protocol version in
   each request's `_meta`, `resultType` and cache hints on results), beside the older revisions,
   which are unchanged.
@@ -35,12 +56,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- Migration 012 renames every existing page under `me/` to `me-notes/` (adding `-2`, `-3` and so
+  on when that path is taken), on every server, whether sharing is on or off. From then on a `me/`
+  path is always a private note. The pages keep their history.
 - The Skills extension (`skills/list`) carries Always skills only; `list_skills` and `get_skill`
   reach Library skills too.
 - Browser forms that save a skill take skills larger than 64 KB.
 
 ### Fixed
 
+- In the browser, an action only the owner of a shared project can take answers "Only the owner
+  can do that" (403) instead of a server error.
 - The server reports version 0.2.0, plus the release a build names in `ANYWHERE_RELEASE` (for
   example its commit), so apps that keep a server's tool list see a new version with every release
   and fetch the tools again. The Docker image takes it as a build argument.

@@ -291,6 +291,23 @@ a.item:hover { background: color-mix(in srgb, var(--color-bg-inset) 55%, transpa
 .tile .meta { padding-block-start: 0.6rem; border-block-start: 1px solid var(--color-border); }
 .tile-new { align-items: center; justify-content: center; min-height: 9.5rem; border-style: dashed; color: var(--color-text-secondary); font-weight: 550; }
 .tile-new:hover { color: var(--color-text); box-shadow: none; }
+/* groups, the share label and Changes */
+.group + .group { margin-block-start: 2rem; }
+.group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; margin-block-end: 0.75rem; font-size: 1.0625rem; }
+.owner-head { margin-block: 1rem 0.5rem; font-size: 0.9375rem; font-weight: 550; color: var(--color-text-secondary); }
+.label-suffix { font-weight: 450; color: var(--color-text-secondary); }
+.regroup { margin-block-start: 2rem; }
+.regroup summary { cursor: pointer; font-size: 0.9375rem; color: var(--color-text-secondary); }
+.regroup .card { margin-block-start: 0.75rem; max-width: 32rem; }
+.regroup fieldset { border: 0; padding: 0; margin: 0; }
+.group-field { margin-block-start: 1.25rem; padding-inline: 0.75rem; }
+.group-field label { display: block; margin-block-end: 0.25rem; font-size: 0.75rem; font-weight: 550; color: var(--color-text-secondary); }
+.group-field .row { display: flex; gap: 0.4rem; }
+.group-field input { flex: 1; min-width: 0; }
+.project-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; margin-block-end: 1.25rem; }
+.project-label { margin-inline-end: auto; font-size: 0.9375rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.since { margin-block-end: 1.5rem; padding: 1rem 1.25rem; background: var(--color-bg-inset); border-radius: var(--radius-surface); }
+.since h2 { font-size: 1rem; margin-block-end: 0.25rem; }
 .feed { padding: 0; list-style: none; }
 .feed li { position: relative; display: flex; gap: 0.75rem; padding-block: 0.7rem; font-size: 0.9375rem; }
 .feed li + li { border-block-start: 1px solid var(--color-border); }
