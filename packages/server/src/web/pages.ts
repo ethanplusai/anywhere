@@ -5,7 +5,7 @@ import type { Deps } from "../deps.js";
 import { exportResponse } from "../export/zip.js";
 import { AppError } from "../service/errors.js";
 import type { PageMeta, Project } from "../service/projects.js";
-import { STANDARD_PAGES } from "../service/validate.js";
+import { STANDARD_PAGES, isPrivatePath } from "../service/validate.js";
 import { writeFailure } from "./limits.js";
 import {
   actorName,
@@ -519,9 +519,10 @@ export function registerPageRoutes(app: Hono<WebEnv>, deps: Deps, h: ViewHelpers
     const form = await c.req.parseBody();
     if (!csrfOk(c, form._csrf)) return c.redirect(`${pageHref(slug, path, "history")}?v=${version}`, 302);
     const userId = c.get("user")!.id;
-    const { revision } = await service.getRevision(userId, slug, path, version);
+    // A page restores to where it is: a private note stays the person's own, a shared page stays shared.
+    const audience = config.sharing ? { for: isPrivatePath(path) ? ("me" as const) : ("shared" as const) } : {};
     try {
-      await service.putPage(userId, slug, path, revision.content, Number(str(form.baseVersion)), WEB);
+      await service.restorePage(userId, slug, path, version, WEB, { ...audience, baseVersion: Number(str(form.baseVersion)) });
     } catch (err) {
       if (err instanceof AppError && err.code === "version_conflict") return c.redirect(`${pageHref(slug, path, "history")}?v=${version}`, 302);
       throw err;

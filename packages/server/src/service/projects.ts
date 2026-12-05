@@ -110,15 +110,33 @@ export interface Revision {
   version: number;
   size: number;
   via: string;
+  /** Who made it: their display name, or their email. Revisions from before people were recorded are the owner's. */
+  person: string | null;
   actor: string | null;
   deleted: boolean;
   createdAt: string;
 }
+/** One entry in a project's Changes timeline: a page change or something that happened to its sharing. */
+export interface Change {
+  at: string;
+  person: string | null;
+  actor: string | null;
+  kind: "write" | "append" | "delete" | "restore" | "shared" | "unshared" | "left" | "moved_to_shared";
+  path: string | null;
+  version: number | null;
+}
+/** The other person's changes since the viewer last looked; `since` is null when they never have. */
+export interface SinceLastSeen {
+  since: string | null;
+  changes: Change[];
+}
 export interface Briefing {
   project: Project;
   pages: Partial<Record<StandardPath, Page>>;
-  recent: { path: string; version: number; via: string; actor: string | null; deleted: boolean; createdAt: string }[];
+  recent: { path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; createdAt: string }[];
   stale: { path: string; updatedAt: string }[];
+  /** With sharing on: what the other person changed since the viewer last looked. */
+  since?: SinceLastSeen;
 }
 export interface Activity {
   project: string;
@@ -126,6 +144,7 @@ export interface Activity {
   path: string;
   version: number;
   via: string;
+  person: string | null;
   actor: string | null;
   deleted: boolean;
   live: boolean;
@@ -218,6 +237,9 @@ const NAME_OF = (u: string) => `COALESCE(NULLIF(${u}.display_name, ''), ${u}.ema
 const HEAD_BYTES = 1024;
 /** Characters of a page ts_headline looks at for a snippet (audit D4). */
 const SNIPPET_SOURCE_CHARS = 20_000;
+/** Changes listed at once, by default and at most. */
+const CHANGES_LIMIT = 50;
+const MAX_CHANGES_LIMIT = 200;
 /** Pages fetched per round trip while streaming an export. */
 export const EXPORT_BATCH = 16;
 
@@ -227,7 +249,7 @@ export interface Usage {
   limits: Limits;
 }
 
-type Via = "write" | "append";
+type Via = "write" | "append" | "restore";
 
 function mb(bytes: number): string {
   return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
@@ -335,8 +357,11 @@ function notFoundProject(slug: string): AppError {
 function notFoundPage(slug: string, path: string): AppError {
   return new AppError(404, "not_found", `No page "${path}" in project "${slug}".`);
 }
-/** `current` is already shaped for the viewer (with or without its private flag). */
-function conflict(path: string, current: Page | null): AppError {
+/**
+ * `current` is already shaped for the viewer (with or without its private flag), with who made its
+ * version and with which agent.
+ */
+function conflict(path: string, current: (Page & { person: string | null; actor: string | null }) | null): AppError {
   const message = current
     ? `"${path}" has changed: it is now at version ${current.version}. Merge your change into the current content and write again with that version.`
     : `"${path}" does not exist on the server (it was deleted or never created). Create it with baseVersion 0 if it should exist.`;
@@ -670,12 +695,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     let freed = 0;
     if (existing) {
       if (via === "append" && limits.appendCoalesceSeconds > 0) {
-        // A run of appends keeps one revision: the previous one is a prefix of the new content.
+        // A run of appends by one person keeps one revision: the previous one is a prefix of the new
+        // content. Someone else's append is kept, so it still shows who made it.
         const [gone] = await tx.query<{ size: string | null }>(
           `WITH d AS (DELETE FROM revisions WHERE page_id = $1 AND version = $2 AND via = 'append'
-                        AND created_at > now() - make_interval(secs => $3) RETURNING size)
+                        AND created_at > now() - make_interval(secs => $3) AND user_id IS NOT DISTINCT FROM $4 RETURNING size)
            SELECT COALESCE(sum(size), 0) AS size FROM d`,
-          [existing.id, existing.version, limits.appendCoalesceSeconds],
+          [existing.id, existing.version, limits.appendCoalesceSeconds, who.writer ?? null],
         );
         freed += Number(gone?.size ?? 0);
       }
@@ -693,15 +719,10 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       );
     }
     const row = rows[0]!;
-    await tx.query("INSERT INTO revisions (page_id, version, content, sha256, size, via, actor) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
-      row.id,
-      version,
-      bytes,
-      row.sha256,
-      row.size,
-      via,
-      actor,
-    ]);
+    await tx.query(
+      "INSERT INTO revisions (page_id, version, content, sha256, size, via, actor, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+      [row.id, version, bytes, row.sha256, row.size, via, actor, who.writer ?? null],
+    );
     // Keep the last N revisions of the page (the current version is one of them).
     const [trimmed] = await tx.query<{ size: string | null }>(
       `WITH d AS (DELETE FROM revisions WHERE page_id = $1 AND version <= $2 RETURNING size)
@@ -719,7 +740,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
    * Deletes a live page: it keeps a tombstone (so an old base version is a conflict), its earlier
    * versions go (audit D5), and their bytes go back to whoever they counted against.
    */
-  async function tombstone(tx: Db, project: ProjectRow, row: PageRow, actor: string | null): Promise<void> {
+  async function tombstone(tx: Db, project: ProjectRow, row: PageRow, actor: string | null, userId: string): Promise<void> {
     const version = row.version + 1;
     await tx.query(
       `UPDATE pages SET content = '\\x'::bytea, search_text = '', search = ''::tsvector, version = $1,
@@ -730,9 +751,77 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       "WITH d AS (DELETE FROM revisions WHERE page_id = $1 RETURNING size) SELECT COALESCE(sum(size), 0) AS size FROM d",
       [row.id],
     );
-    await tx.query("INSERT INTO revisions (page_id, version, deleted, via, actor) VALUES ($1, $2, true, 'delete', $3)", [row.id, version, actor]);
+    await tx.query("INSERT INTO revisions (page_id, version, deleted, via, actor, user_id) VALUES ($1, $2, true, 'delete', $3, $4)", [
+      row.id,
+      version,
+      actor,
+      userId,
+    ]);
     await charge(tx, row.private_to ?? project.user_id, -(row.size + Number(purged?.size ?? 0)));
     await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
+  }
+
+  /** A live page as it is now, with who made its current version and with which agent: what a conflict hands back. */
+  async function current(q: Db, project: ProjectRow, row: PageRow): Promise<Page & { person: string | null; actor: string | null }> {
+    const [by] = await q.query<{ person: string | null; actor: string | null }>(
+      `SELECT ${NAME_OF("u")} AS person, r.actor FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+        WHERE r.page_id = $1 AND r.version = $2`,
+      [row.id, row.version, project.user_id],
+    );
+    return { ...page(row), person: by?.person ?? null, actor: by?.actor ?? null };
+  }
+
+  /**
+   * A project's changes as the viewer may see them, newest first: page revisions (shared pages and
+   * the viewer's own private notes, never anyone else's) and sharing events. `after` is SQL text for
+   * a timestamp (kept exact to the microsecond); `othersOnly` leaves out the viewer's own changes.
+   * Revisions without a person are the owner's. Standard pages filled in by the server are left out.
+   */
+  async function changesOf(
+    q: Db,
+    project: ProjectRow,
+    viewerId: string,
+    opts: { limit: number; before?: string | null; after?: string | null; othersOnly?: boolean },
+  ): Promise<Change[]> {
+    const rows = await q.query<{ at: Date; person: string | null; actor: string | null; kind: Change["kind"]; path: string | null; version: number | null }>(
+      `SELECT at, person, actor, kind, path, version FROM (
+         SELECT r.created_at AS at, ${NAME_OF("u")} AS person, r.actor,
+                CASE WHEN r.deleted OR r.via = 'delete' THEN 'delete' ELSE r.via END AS kind, p.path, r.version
+           FROM revisions r JOIN pages p ON p.id = r.page_id
+           LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+          WHERE p.project_id = $1 AND ${SEEN_BY("p.", "$2")} AND (r.actor IS NULL OR r.actor <> 'anywhere')
+            AND ($4::timestamptz IS NULL OR r.created_at > $4::timestamptz)
+            AND ($5::timestamptz IS NULL OR r.created_at < $5::timestamptz)
+            AND (NOT $6::boolean OR COALESCE(r.user_id, $3) <> $2)
+         UNION ALL
+         SELECT e.created_at, ${NAME_OF("u")}, NULL::text, e.kind, e.path, NULL::integer
+           FROM project_events e LEFT JOIN users u ON u.id = e.user_id
+          WHERE e.project_id = $1
+            AND ($4::timestamptz IS NULL OR e.created_at > $4::timestamptz)
+            AND ($5::timestamptz IS NULL OR e.created_at < $5::timestamptz)
+            AND (NOT $6::boolean OR e.user_id IS DISTINCT FROM $2)
+       ) c ORDER BY at DESC, version DESC NULLS LAST LIMIT $7`,
+      [project.id, viewerId, project.user_id, opts.after ?? null, opts.before ?? null, opts.othersOnly === true, opts.limit],
+    );
+    return rows.map((r) => ({
+      at: new Date(r.at).toISOString(),
+      person: r.person,
+      actor: r.actor,
+      kind: r.kind,
+      path: r.path,
+      version: r.version === null ? null : Number(r.version),
+    }));
+  }
+
+  /** The other person's changes since the viewer last looked at the project (nothing when they never have). */
+  async function sinceSeen(q: Db, project: ProjectRow, viewerId: string): Promise<SinceLastSeen> {
+    const [seen] = await q.query<{ seen_at: Date; exact: string }>(
+      "SELECT seen_at, seen_at::text AS exact FROM project_views WHERE user_id = $1 AND project_id = $2",
+      [viewerId, project.id],
+    );
+    if (!seen) return { since: null, changes: [] };
+    const changes = await changesOf(q, project, viewerId, { limit: CHANGES_LIMIT, after: seen.exact, othersOnly: true });
+    return { since: new Date(seen.seen_at).toISOString(), changes };
   }
 
   function live(row: PageRow | undefined): row is PageRow {
@@ -858,7 +947,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         if (!row) throw new AppError(409, "slug_taken", `You already have a project with the slug "${slug}".`);
         const pages: PageMeta[] = [];
         for (const path of STANDARD_PAGES) {
-          pages.push(await writeVersion(tx, row, undefined, path, Buffer.from(layout.templates[path], "utf8"), "write", actor));
+          pages.push(await writeVersion(tx, row, undefined, path, Buffer.from(layout.templates[path], "utf8"), "write", actor, { writer: userId }));
         }
         const [fresh] = await tx.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $1`, [row.id]);
         return { project: show(fresh!), pages };
@@ -961,12 +1050,12 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
         const who = { privateTo: to.privateTo, writer: userId };
         if (base === 0) {
-          if (live(row)) throw conflict(to.path, page(row));
+          if (live(row)) throw conflict(to.path, await current(tx, project, row));
           return writeVersion(tx, project, row, to.path, bytes, "write", actor, who);
         }
         // Deleted or never created: the client's version cannot match, so it is a conflict with current null.
         if (!live(row)) throw conflict(to.path, null);
-        if (row.version !== base) throw conflict(to.path, page(row));
+        if (row.version !== base) throw conflict(to.path, await current(tx, project, row));
         if (row.content.equals(bytes)) return meta(row);
         return writeVersion(tx, project, row, to.path, bytes, "write", actor, who);
       });
@@ -1018,9 +1107,86 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
         if (!row) throw notFoundPage(slug, to.path);
         if (!live(row)) throw conflict(to.path, null);
-        if (row.version !== base) throw conflict(to.path, page(row));
-        await tombstone(tx, project, row, actor);
+        if (row.version !== base) throw conflict(to.path, await current(tx, project, row));
+        await tombstone(tx, project, row, actor, userId);
       });
+    },
+
+    /**
+     * Makes a kept version's content the page's newest version, recorded as a restore by the viewer.
+     * It is a write like any other: on a shared project it needs `for`, and it reaches only the
+     * shared page or the viewer's own private note. Restoring the content the page already has
+     * changes nothing. With `baseVersion` (the browser's history view), a page that changed since
+     * is a conflict and nothing is written.
+     */
+    async restorePage(
+      userId: string,
+      slug: string,
+      path: string,
+      version: number,
+      actor: string | null = null,
+      opts?: WriteOptions & { baseVersion?: number },
+    ): Promise<PageMeta> {
+      checkPath(path);
+      const base = opts?.baseVersion === undefined ? undefined : checkVersion(opts.baseVersion);
+      return db.transaction(async (tx) => {
+        const access = await resolveProject(tx, userId, slug, { lock: true });
+        const project = access.row;
+        const to = audience(access, userId, path, opts);
+        const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
+        if (!row) throw notFoundPage(slug, to.path);
+        if (base !== undefined) {
+          if (!live(row)) throw conflict(to.path, null);
+          if (row.version !== base) throw conflict(to.path, await current(tx, project, row));
+        }
+        const [kept] = Number.isSafeInteger(version)
+          ? await tx.query<{ content: Buffer | null; deleted: boolean }>("SELECT content, deleted FROM revisions WHERE page_id = $1 AND version = $2", [
+              row.id,
+              version,
+            ])
+          : [];
+        if (!kept || kept.deleted || !kept.content) {
+          throw new AppError(404, "not_found", `Version ${String(version).slice(0, 20)} of "${to.path}" is not kept any more.`);
+        }
+        if (live(row) && row.content.equals(kept.content)) return meta(row);
+        return writeVersion(tx, project, row, to.path, kept.content, "restore", actor, { privateTo: to.privateTo, writer: userId });
+      });
+    },
+
+    /**
+     * The project's Changes timeline, newest first: every change to a page the viewer can see (never
+     * someone else's private notes) and every sharing event. `before` (a time from an earlier entry)
+     * pages back through it.
+     */
+    async listChanges(viewerId: string, slug: string, opts: { limit?: number; before?: string } = {}): Promise<Change[]> {
+      let before: string | null = null;
+      if (opts.before !== undefined) {
+        if (typeof opts.before !== "string" || Number.isNaN(Date.parse(opts.before))) {
+          throw new AppError(422, "invalid_body", "before must be a time, such as 2026-12-05T10:00:00Z.");
+        }
+        before = new Date(opts.before).toISOString();
+      }
+      const limit = Math.min(Math.max(1, Math.floor(Number(opts.limit ?? CHANGES_LIMIT)) || CHANGES_LIMIT), MAX_CHANGES_LIMIT);
+      const access = await resolveProject(db, viewerId, slug);
+      return changesOf(db, access.row, viewerId, { limit, before });
+    },
+
+    /** Remembers that the viewer has just looked at the project, for "since you last looked". */
+    async markSeen(viewerId: string, slug: string): Promise<void> {
+      const access = await resolveProject(db, viewerId, slug);
+      if (!sharingOn) return;
+      await db.query(
+        `INSERT INTO project_views (user_id, project_id, seen_at) VALUES ($1, $2, now())
+         ON CONFLICT (user_id, project_id) DO UPDATE SET seen_at = now()`,
+        [viewerId, access.row.id],
+      );
+    },
+
+    /** The other person's changes since the viewer last looked. Marks nothing: call markSeen after showing them. */
+    async sinceLastSeen(viewerId: string, slug: string): Promise<SinceLastSeen> {
+      const access = await resolveProject(db, viewerId, slug);
+      if (!sharingOn) return { since: null, changes: [] };
+      return sinceSeen(db, access.row, viewerId);
     },
 
     /**
@@ -1047,7 +1213,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         }
         // A deleted shared page at that path keeps its number sequence; its old versions are gone already.
         const moved = await writeVersion(tx, project, shared, target, note.content, "write", actor, { writer: userId });
-        await tombstone(tx, project, note, actor);
+        await tombstone(tx, project, note, actor, userId);
         await tx.query("INSERT INTO project_events (project_id, kind, user_id, path) VALUES ($1, 'moved_to_shared', $2, $3)", [
           project.id,
           userId,
@@ -1115,14 +1281,17 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const project = access.row;
       const row = await findPageRow(db, project.id, path, userId);
       if (!row) throw notFoundPage(slug, path);
-      const rows = await db.query<{ version: number; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
-        "SELECT version, size, via, actor, deleted, created_at FROM revisions WHERE page_id = $1 ORDER BY version DESC",
-        [row.id],
+      const rows = await db.query<{ version: number; size: number | null; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
+        `SELECT r.version, r.size, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
+           FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $2)
+          WHERE r.page_id = $1 ORDER BY r.version DESC`,
+        [row.id, project.user_id],
       );
       return rows.map((r) => ({
         version: r.version,
         size: r.size ?? 0,
         via: r.via,
+        person: r.person,
         actor: r.actor,
         deleted: r.deleted,
         createdAt: new Date(r.created_at).toISOString(),
@@ -1141,10 +1310,11 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const project = access.row;
       const row = await findPageRow(db, project.id, path, userId);
       if (!row || !Number.isSafeInteger(version)) throw notFoundPage(slug, path);
-      const rows = await db.query<{ version: number; content: Buffer | null; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
-        `SELECT version, content, size, via, actor, deleted, created_at FROM revisions
-          WHERE page_id = $1 AND version <= $2 ORDER BY version DESC LIMIT 2`,
-        [row.id, version],
+      const rows = await db.query<{ version: number; content: Buffer | null; size: number | null; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
+        `SELECT r.version, r.content, r.size, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
+           FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+          WHERE r.page_id = $1 AND r.version <= $2 ORDER BY r.version DESC LIMIT 2`,
+        [row.id, version, project.user_id],
       );
       const r = rows[0];
       if (!r || r.version !== version) throw new AppError(404, "not_found", `Version ${version} of "${path}" is not kept any more.`);
@@ -1154,6 +1324,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
           version: r.version,
           size: r.size ?? 0,
           via: r.via,
+          person: r.person,
           actor: r.actor,
           deleted: r.deleted,
           createdAt: new Date(r.created_at).toISOString(),
@@ -1179,12 +1350,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       );
       const pages: Partial<Record<StandardPath, Page>> = {};
       for (const r of rows) pages[r.path as StandardPath] = page(r);
-      const recent = await db.query<{ path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
-        `SELECT p.path, r.version, r.via, r.actor, r.deleted, r.created_at
+      const recent = await db.query<{ path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
+        `SELECT p.path, r.version, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
            FROM revisions r JOIN pages p ON p.id = r.page_id
+           LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
           WHERE p.project_id = $1 AND (r.actor IS NULL OR r.actor <> 'anywhere') AND ${SEEN_BY("p.", "$2")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT 6`,
-        [project.id, userId],
+        [project.id, userId, project.user_id],
       );
       const stale = await db.query<{ path: string; updated_at: Date }>(
         `SELECT path, updated_at FROM pages
@@ -1199,28 +1371,33 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
           path: r.path,
           version: r.version,
           via: r.via,
+          person: r.person,
           actor: r.actor,
           deleted: r.deleted,
           createdAt: new Date(r.created_at).toISOString(),
         })),
         stale: stale.map((r) => ({ path: r.path, updatedAt: new Date(r.updated_at).toISOString() })),
+        // Read, not marked: the caller marks the project seen once the person has been shown this.
+        ...(sharingOn ? { since: await sinceSeen(db, project, userId) } : {}),
       };
     },
 
     /** The latest changes across all of a person's projects, newest first. */
     async recentActivity(userId: string, limit = 20): Promise<Activity[]> {
-      const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, r.actor, r.deleted, r.created_at,
+      const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at,
                 (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
+           LEFT JOIN users u ON u.id = COALESCE(r.user_id, pr.user_id)
           WHERE pr.user_id = $1 AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
-      const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via, r.actor,
-                r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
+      const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via,
+                ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
            LEFT JOIN project_members m ON m.project_id = pr.id AND m.user_id = $1 AND m.removed_at IS NULL
+           LEFT JOIN users u ON u.id = COALESCE(r.user_id, pr.user_id)
           WHERE (pr.user_id = $1 OR m.user_id IS NOT NULL) AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
-      const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
+      const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
         sharingOn ? sharedSql : ownSql,
         [userId, Math.min(Math.max(1, limit), 100)],
       );
@@ -1230,6 +1407,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         path: r.path,
         version: r.version,
         via: r.via,
+        person: r.person,
         actor: r.actor,
         deleted: r.deleted,
         live: r.live,

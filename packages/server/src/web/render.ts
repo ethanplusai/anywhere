@@ -94,6 +94,7 @@ export function appBadge(name: string | null): HtmlEscapedString {
 export function verb(via: string, deleted: boolean, version: number): string {
   if (deleted || via === "delete") return "deleted";
   if (via === "append") return "added to";
+  if (via === "restore") return "restored";
   return version === 1 ? "created" : "edited";
 }
 
