@@ -302,6 +302,20 @@ describe("private notes", () => {
     await storageIsRight(owner, member);
   });
 
+  it("writing or deleting a private note does not move the project's updated time", async () => {
+    const { svc, owner, member } = await setup();
+    const updatedAt = async () => (await svc.listProjects(member.id)).find((p) => p.name === "Acme")!.updatedAt;
+    const before = await updatedAt();
+    await new Promise((r) => setTimeout(r, 5));
+    await svc.putPage(owner.id, "acme", "me/quiet.md", "one\n", 0, "web", { for: "me" });
+    await svc.putPage(owner.id, "acme", "me/quiet.md", "two\n", 1, "web", { for: "me" });
+    await svc.appendPage(owner.id, "acme", "me/quiet.md", "three\n", "web", { for: "me" });
+    await svc.deletePage(owner.id, "acme", "me/quiet.md", 3, "web", { for: "me" });
+    expect(await updatedAt()).toBe(before);
+    await svc.putPage(owner.id, "acme", "topics/open.md", "seen\n", 0, "web", { for: "shared" });
+    expect(await updatedAt()).not.toBe(before);
+  });
+
   it("unshared projects need no for", async () => {
     t = await makeTestApp({ ANYWHERE_SHARING: "on" });
     const svc = createService(t.db, loadLayout(), t.config.limits, { sharing: true });

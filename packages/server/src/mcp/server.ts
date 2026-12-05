@@ -192,8 +192,11 @@ function pageHeader(p: { path: string; version: number; size: number; updatedAt:
   return `${p.path}, version ${p.version} (${p.size} bytes, updated ${p.updatedAt})${audience}`;
 }
 
-/** A shared project's pages are labelled with who else sees them; null when it is not shared. */
-const sharedWith = (p: Project | null): string | null => (p?.sharing ? `shared with ${showName(p.sharing.otherName)}` : null);
+/**
+ * A shared project's pages are labelled with who else sees them, from the viewer's side: "shared
+ * with" on their own project, "shared by" on one shared with them; null when it is not shared.
+ */
+const sharedWith = (p: Project | null): string | null => (p ? sharedLabel(p) : null);
 
 /** A fresh server per request: the endpoint is stateless and every call is bound to one user. */
 export function buildMcpServer(
@@ -308,7 +311,7 @@ export function buildMcpServer(
           url: baseUrl ? `${baseUrl}/projects/${proj.slug}/pages/${page.path}` : null,
         };
         const audience = page.private ? "only you" : sharedWith(proj);
-        const shown = page.private ? "only you" : proj.sharing ? `shared with ${showName(proj.sharing.otherName, false)}` : null;
+        const shown = page.private ? "only you" : sharedLabel(proj, false);
         if (shown) data.audience = shown;
         return {
           content: [
@@ -648,8 +651,12 @@ export function buildMcpServer(
     },
     async ({ project: slug, path: p, base_version, for: audience }) =>
       run(async () => {
+        const proj = await viewOf(slug);
         await service.deletePage(userId, slug, p, base_version, actor, writeOpts(audience));
-        return `Deleted ${audience === "me" && !p.startsWith("me/") ? `me/${p}` : p} from ${slug}.`;
+        const deleted = audience === "me" && !p.startsWith("me/") ? `me/${p}` : p;
+        // Like the other page results: with sharing on, who saw the page.
+        const label = !sharing ? null : deleted.startsWith("me/") ? "only you" : sharedWith(proj);
+        return `Deleted ${deleted} from ${slug}${label ? ` \u00b7 ${label}` : ""}.`;
       }),
   );
 

@@ -182,6 +182,31 @@ describe("agents on shared projects", () => {
     expect(found.text).toContain("only you");
   });
 
+  it("page results say shared by to the member and shared with to the owner, delete_page too", async () => {
+    const { ethan, sam } = await setup();
+    const wrote = await call(sam, "write_page", { project: "acme", path: "topics/a.md", content: "# A\n", for: "shared" });
+    expect(wrote.text).toContain('topics/a.md, version 1');
+    expect(wrote.text).toContain('· shared by "Ethan"');
+    expect(wrote.text).not.toContain("shared with");
+    const read = await call(sam, "read_page", { project: "acme", path: "topics/a.md" });
+    expect(read.text).toContain('· shared by "Ethan"');
+    expect((await call(sam, "append_to_page", { project: "acme", path: "topics/a.md", content: "more\n", for: "shared" })).text).toContain('shared by "Ethan"');
+    expect((await call(sam, "get_project", { project: "acme" })).text).toMatch(/topics\/a\.md, version 2 [^\n]*shared by "Ethan"/);
+    expect((await call(ethan, "read_page", { project: "acme", path: "topics/a.md" })).text).toContain('· shared with "Sam"');
+
+    const shown = await call(sam, "show_page", { project: "acme", path: "topics/a.md" });
+    expect(shown.structuredContent?.audience).toBe("shared by Ethan");
+    expect(shown.text).toContain('(shared by "Ethan")');
+    expect((await call(ethan, "show_page", { project: "acme", path: "topics/a.md" })).structuredContent?.audience).toBe("shared with Sam");
+
+    const gone = await call(sam, "delete_page", { project: "acme", path: "topics/a.md", base_version: 2, for: "shared" });
+    expect(gone.isError).toBe(false);
+    expect(gone.text).toBe('Deleted topics/a.md from acme · shared by "Ethan".');
+    await call(ethan, "write_page", { project: "acme", path: "note.md", content: "# N\n", for: "me" });
+    const mine = await call(ethan, "delete_page", { project: "acme", path: "note.md", base_version: 1, for: "me" });
+    expect(mine.text).toBe("Deleted me/note.md from acme · only you.");
+  });
+
   it("propose_share creates a draft and shares nothing", async () => {
     const { ethan, sam, member, owner } = await setup();
     await call(ethan, "create_project", { name: "Beta", slug: "beta" });

@@ -819,7 +819,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     freed += Number(trimmed?.size ?? 0);
     // New page content replaces the old, and the new revision is a second copy.
     await charge(tx, payer, bytes.length - (existing?.size ?? 0) + bytes.length - freed);
-    await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
+    await touch(tx, project, privateTo);
     return meta(row);
   }
 
@@ -845,6 +845,15 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       userId,
     ]);
     await charge(tx, row.private_to ?? project.user_id, -(row.size + Number(purged?.size ?? 0)));
+    await touch(tx, project, row.private_to);
+  }
+
+  /**
+   * Marks the project as just updated. Not for a private note when sharing is on: the other person
+   * sees the project's updated time, which would tell them when someone wrote a note they cannot see.
+   */
+  async function touch(tx: Db, project: ProjectRow, privateTo: string | null): Promise<void> {
+    if (privateTo && sharingOn) return;
     await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
   }
 
