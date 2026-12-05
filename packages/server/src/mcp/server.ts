@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Layout } from "../content/layout.js";
 import { AppError } from "../service/errors.js";
 import { byWho, formatBriefing, showName, sinceSummary } from "./briefing.js";
+import { cleanName } from "../service/names.js";
 import {
   APP_HTML,
   APP_PANEL,
@@ -159,7 +160,8 @@ async function attempt(fn: () => Promise<string>, sharing = false): Promise<Call
 /** A project's name, with who it is shared with or by when it is shared: "Acme · shared with Sam". */
 function projectLabel(p: { name: string; sharing?: Sharing | null }): string {
   const shared = sharedLabel(p);
-  return shared ? `${p.name} \u00b7 ${shared}` : p.name;
+  // A shared project's name was chosen by its owner and is shown to the member: cleaned, like any name.
+  return shared ? `${cleanName(p.name, 200)} \u00b7 ${shared}` : p.name;
 }
 
 /** One line about a project for tool text: slug, name, group, status, description, repos, update. */

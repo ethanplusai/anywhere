@@ -5,6 +5,7 @@ import { DEFAULT_LIMITS, type Limits } from "../config.js";
 import { assertTag, MAX_TAGS } from "../skills/bundle.js";
 import { nameOrEmail } from "../auth/users.js";
 import { AppError } from "./errors.js";
+import { cleanName } from "./names.js";
 import { describeSecrets, findSecrets } from "./secrets.js";
 import {
   MAX_PAGE_BYTES,
@@ -663,7 +664,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         throw new AppError(
           422,
           "choose_audience",
-          `This project is shared with ${access.sharing.otherName}. Say for: "shared" to write where they can see it, or for: "me" for your private notes.`,
+          `This project is shared with ${cleanName(access.sharing.otherName)}. Say for: "shared" to write where they can see it, or for: "me" for your private notes.`,
         );
       }
       to = isPrivatePath(path) ? "me" : "shared";

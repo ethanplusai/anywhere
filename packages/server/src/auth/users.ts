@@ -1,6 +1,7 @@
 import type { Db } from "../db/db.js";
 import { AppError } from "../service/errors.js";
 import { newId } from "./crypto.js";
+import { hasHiddenChars } from "../service/names.js";
 
 export interface User {
   id: string;
@@ -93,8 +94,7 @@ export async function setDisplayName(db: Db, userId: string, name: string): Prom
   name = name.trim();
   // Others see this name, and so do their agents: no control characters (C0 or C1), and no
   // invisible bidi or zero-width characters that could make it read as something else.
-  // eslint-disable-next-line no-control-regex -- matching control characters is the point
-  if (!name || [...name].length > 60 || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(name)) {
+  if (!name || [...name].length > 60 || hasHiddenChars(name)) {
     throw new AppError(422, "invalid_name", "Use 1 to 60 characters for your name, with no control or invisible characters.");
   }
   await db.query("UPDATE users SET display_name = $2 WHERE id = $1", [userId, name]);

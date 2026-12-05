@@ -1,3 +1,4 @@
+import { cleanName } from "../service/names.js";
 import type { Briefing, Change, SinceLastSeen } from "../service/projects.js";
 
 /** The text under a `## heading` of a markdown page, up to the next heading of that level or above. */
@@ -50,17 +51,6 @@ export function actorLabel(actor: string | null): string {
   return actor;
 }
 
-/** Control, bidi and zero-width characters: never let a name another person chose carry them to an agent. */
-// eslint-disable-next-line no-control-regex -- matching control characters is the point
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-
-/**
- * A name someone else chose (a display name, an app's or a token's name), cleaned of control, bidi
- * and zero-width characters, with whitespace collapsed and at most 80 characters.
- */
-export function cleanName(name: string): string {
-  return name.replace(HIDDEN, "").replace(/\s+/g, " ").trim().slice(0, 80) || "someone";
-}
 
 /**
  * The one way a person's or agent's name reaches an agent: cleaned and in quotation marks, so it
