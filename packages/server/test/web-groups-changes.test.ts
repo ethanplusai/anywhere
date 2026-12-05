@@ -151,6 +151,12 @@ describe("the project list", () => {
 describe("links for the right role", () => {
   it("shows Share…, Stop sharing and Leave only to whom they are for", async () => {
     const w = await world();
+    // The links sit in the project bar in the page itself, not the side column that narrow screens hide.
+    const bar = (html: string) => /<div class="project-bar"[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+    const alone0 = (await get("/projects/acme", w.ownerCookie)).text;
+    expect(bar(alone0)).toContain('href="/share?projects=acme"');
+    expect(bar(alone0)).toContain('href="/projects/acme/changes"');
+    expect(bar(alone0)).not.toContain("/unshare");
     const alone = (await get("/projects/acme", w.ownerCookie)).text;
     expect(alone).toContain('href="/share?projects=acme"');
     expect(alone).not.toContain("/unshare");
@@ -162,6 +168,9 @@ describe("links for the right role", () => {
     expect(owner).not.toContain('href="/share?projects=acme"');
     expect(words(owner)).toContain("Acme idea · shared with Sam");
     expect(owner).toContain('href="/projects/acme/changes"');
+    expect(bar(owner)).toContain('href="/projects/acme/unshare"');
+    expect(bar(owner)).toContain("shared with Sam");
+    expect(bar(owner)).toContain('href="/projects/acme/changes"');
 
     const member = (await get("/projects/acme", w.samCookie)).text;
     expect(member).toContain('href="/projects/acme/leave"');
@@ -169,6 +178,9 @@ describe("links for the right role", () => {
     expect(member).not.toContain('href="/share?projects=acme"');
     expect(member).not.toContain("/delete");
     expect(words(member)).toContain("Acme idea · shared by Ethan");
+    expect(bar(member)).toContain('href="/projects/acme/leave"');
+    expect(bar(member)).toContain('href="/projects/acme/changes"');
+    expect(bar(member)).not.toContain("/unshare");
   });
 
   it("marks private notes only you, with Make shared… for owner and member", async () => {
@@ -193,7 +205,15 @@ describe("links for the right role", () => {
     expect((await get("/projects/acme", w.ownerCookie)).text).not.toContain("brainstorm.md");
   });
 
-  it("offers Share this group… only on the owner's groups, and nothing about sharing with it off", async () => {
+  it("offers Share this group… only on the owner's own groups", async () => {
+    const w = await world();
+    await w.svc.updateProject(w.owner.id, "acme", { group: "Ethans" });
+    await w.svc.shareProjects(w.owner.id, ["acme"], w.member.id);
+    expect((await get("/projects", w.ownerCookie)).text).toContain('href="/share?group=Ethans"');
+    expect((await get("/projects", w.samCookie)).text).not.toContain("Share this group");
+  });
+
+  it("shows no sharing words, links or labels with sharing off, groups still there", async () => {
     const w = await world({});
     await w.svc.createProject(w.owner.id, { name: "Zed site", slug: "zed", group: "Beta Co" });
     const list = (await get("/projects", w.ownerCookie)).text;

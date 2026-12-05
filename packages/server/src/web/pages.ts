@@ -139,10 +139,6 @@ export function shell(project: Project, pages: PageRow[], current: string | null
         </ul>
       </nav>
       <div class="side-actions">
-        ${sharingOn ? html`<a href="/projects/${project.slug}/changes"${current === "changes" ? raw(' aria-current="page"') : ""}>${icon("history")} Changes</a>` : ""}
-        ${project.sharing === null ? html`<a href="/share?projects=${project.slug}">${icon("link")} Share…</a>` : ""}
-        ${role === "owner" ? html`<a href="/projects/${project.slug}/unshare">${icon("link")} Stop sharing</a>` : ""}
-        ${role === "member" ? html`<a href="/projects/${project.slug}/leave">${icon("back")} Leave</a>` : ""}
         <a href="/projects/${project.slug}/skills">${icon("page")} Skills for this project</a>
         <a href="/projects/${project.slug}/export.zip">${icon("download")} Download as zip</a>
         ${role === "member" ? "" : html`<a class="danger-link" href="/projects/${project.slug}/delete">${icon("trash")} Delete project</a>`}
@@ -155,7 +151,18 @@ export function shell(project: Project, pages: PageRow[], current: string | null
             <div class="row"><input id="group-${project.slug}" type="text" name="group" maxlength="100" value="${project.group}" placeholder="No group" /><button type="submit" class="btn-sm secondary">Save</button></div>
           </form>`}
     </aside>
-    <section class="doc${wide ? " doc-wide" : ""}">${content}</section>
+    <section class="doc${wide ? " doc-wide" : ""}">
+      ${sharingOn
+        ? html`<div class="project-bar" role="group" aria-label="Sharing">
+            <span class="project-label">${shown(project)}${shareSuffix(project)}</span>
+            <a class="btn btn-sm btn-quiet" href="/projects/${project.slug}/changes"${current === "changes" ? raw(' aria-current="page"') : ""}>${icon("history")} Changes</a>
+            ${project.sharing === null ? html`<a class="btn btn-sm btn-quiet" href="/share?projects=${project.slug}">${icon("link")} Share…</a>` : ""}
+            ${role === "owner" ? html`<a class="btn btn-sm btn-quiet" href="/projects/${project.slug}/unshare">${icon("link")} Stop sharing</a>` : ""}
+            ${role === "member" ? html`<a class="btn btn-sm btn-quiet" href="/projects/${project.slug}/leave">${icon("back")} Leave</a>` : ""}
+          </div>`
+        : ""}
+      ${content}
+    </section>
   </div>`;
 }
 
