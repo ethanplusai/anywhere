@@ -310,3 +310,47 @@ describe("who changed what", () => {
     expect((del.extra as { current: { person: string } }).current.person).toBe("Sam");
   });
 });
+
+describe("recent activity across projects", () => {
+  it("covers owned and shared projects under the viewer's own slug, newest first, and nothing after leaving", async () => {
+    const { svc, owner, member } = await setup();
+    // Sam has a "beta" of his own, so Ethan's shared "beta" has another slug in his list.
+    await svc.createProject(member.id, { name: "Sam's Beta", slug: "beta" });
+    await svc.createProject(owner.id, { name: "Beta", slug: "beta" });
+    await svc.createProject(owner.id, { name: "Old", slug: "old" });
+    await svc.shareProjects(owner.id, ["beta", "old"], member.id);
+    await tick();
+    await svc.putPage(owner.id, "beta", "topics/a.md", "a\n", 0, "web", SHARED);
+    await tick();
+    await svc.putPage(member.id, "beta", "topics/mine.md", "his own\n", 0, "web");
+    await tick();
+    await svc.putPage(owner.id, "old", "topics/old.md", "old\n", 0, "web", SHARED);
+    await tick();
+    await svc.putPage(owner.id, "beta", "me/secret.md", "owner only\n", 0, "web", ME);
+    const memberSlug = (await svc.listProjects(member.id)).find((p) => p.name === "Beta")!.slug;
+    expect(memberSlug).not.toBe("beta");
+
+    const before = await svc.recentActivity(member.id, 3);
+    expect(before.map((a) => [a.project, a.path])).toEqual([
+      ["old", "topics/old.md"],
+      ["beta", "topics/mine.md"],
+      [memberSlug, "topics/a.md"],
+    ]);
+
+    await svc.leave(member.id, "old");
+    const after = await svc.recentActivity(member.id, 100);
+    expect(after.some((a) => a.project === "old" || a.path === "topics/old.md")).toBe(false);
+    expect(after.some((a) => a.path === "me/secret.md")).toBe(false);
+    expect(after[0]).toMatchObject({ project: "beta", path: "topics/mine.md", projectName: "Sam's Beta", live: true });
+    expect(after.filter((a) => a.project === "acme").length).toBeGreaterThan(0);
+    // Times never go backwards down the list.
+    const times = after.map((a) => a.createdAt);
+    expect([...times].sort().reverse()).toEqual(times);
+
+    const own = await svc.recentActivity(owner.id, 2);
+    expect(own.map((a) => [a.project, a.path])).toEqual([
+      ["beta", "me/secret.md"],
+      ["old", "topics/old.md"],
+    ]);
+  });
+});

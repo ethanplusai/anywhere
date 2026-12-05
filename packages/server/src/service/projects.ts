@@ -1484,13 +1484,16 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
            ${AUTHOR("r", "pr.user_id").join}
           WHERE pr.user_id = $1 AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
-      const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via,
-                ${AUTHOR("r", "pr.user_id").name} AS person, r.actor, r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
-           FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
-           LEFT JOIN project_members m ON m.project_id = pr.id AND m.user_id = $1 AND m.removed_at IS NULL
+      // Owned projects and current memberships as two branches, each limited on its own, so both
+      // can use a plan for this one person instead of walking everyone's revisions.
+      const memberSql = `SELECT m.slug AS project, pr.name, p.path, r.version, r.via, ${AUTHOR("r", "pr.user_id").name} AS person, r.actor, r.deleted, r.created_at,
+                (p.deleted_at IS NULL) AS live
+           FROM project_members m JOIN projects pr ON pr.id = m.project_id
+           JOIN pages p ON p.project_id = pr.id JOIN revisions r ON r.page_id = p.id
            ${AUTHOR("r", "pr.user_id").join}
-          WHERE (pr.user_id = $1 OR m.user_id IS NOT NULL) AND ${SEEN_BY("p.", "$1")}
+          WHERE m.user_id = $1 AND m.removed_at IS NULL AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
+      const sharedSql = `SELECT * FROM ((${ownSql}) UNION ALL (${memberSql})) a ORDER BY a.created_at DESC, a.version DESC LIMIT $2`;
       const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
         sharingOn ? sharedSql : ownSql,
         [userId, Math.min(Math.max(1, limit), 100)],

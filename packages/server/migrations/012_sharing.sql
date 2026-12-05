@@ -34,6 +34,8 @@ CREATE TABLE project_members (
   PRIMARY KEY (project_id, user_id)
 );
 CREATE UNIQUE INDEX project_members_slug ON project_members (user_id, slug) WHERE removed_at IS NULL;
+-- Every membership a person has had, current or not: deleting a person and looking a slug up use it.
+CREATE INDEX project_members_user ON project_members (user_id, slug);
 
 -- From here on a page path under me/ is always someone's private note. Pages already there were
 -- ordinary pages, so they move to me-notes/ first, keeping their history (revisions follow the page
@@ -61,12 +63,19 @@ UPDATE pages SET path = free.path FROM free WHERE pages.id = free.id;
 ALTER TABLE pages ADD COLUMN private_to text REFERENCES users(id) ON DELETE CASCADE;
 ALTER TABLE pages DROP CONSTRAINT pages_project_id_path_key;
 CREATE UNIQUE INDEX pages_project_path_owner ON pages (project_id, path, COALESCE(private_to, ''));
+-- A page under me/ is always someone's private note, and a private note is always under me/. Looking
+-- a page up by path relies on this. Pages already under me/ were renamed above, so all rows pass.
+ALTER TABLE pages ADD CONSTRAINT pages_private_path CHECK ((private_to IS NULL) = (path NOT LIKE 'me/%'));
+-- So deleting a person does not scan every page.
+CREATE INDEX pages_private_to ON pages (private_to) WHERE private_to IS NOT NULL;
 
 -- Who made each revision, and their name when they made it, so a change by someone whose account
 -- is later deleted is still theirs (shown as "<name> (account deleted)"), not the owner's. Revisions
 -- from before people were recorded have neither and are the project owner's.
 ALTER TABLE revisions ADD COLUMN user_id text REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE revisions ADD COLUMN person_name text;
+-- So deleting a person does not scan every revision.
+CREATE INDEX revisions_user ON revisions (user_id) WHERE user_id IS NOT NULL;
 
 -- What happened to a project's sharing, for the notices people see.
 CREATE TABLE project_events (

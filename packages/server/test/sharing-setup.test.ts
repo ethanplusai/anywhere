@@ -111,6 +111,45 @@ describe("migration 012 and pages already under me/", () => {
   });
 });
 
+describe("migration 012 constraints and indexes", () => {
+  const insert = (db: Db, project: string, path: string, privateTo: string | null) =>
+    db.query(
+      `INSERT INTO pages (id, project_id, path, content, search_text, search, version, sha256, size, private_to)
+       VALUES ($1, $2, $3, 'x'::bytea, 'x', to_tsvector('x'), 1, 'x', 1, $4)`,
+      [newId(), project, path, privateTo],
+    );
+
+  it("a me/ path is always private and a private page always under me/", async () => {
+    const db = await freshDb();
+    try {
+      const user = await createUser(db, "a@example.com");
+      const pid = newId();
+      await db.query("INSERT INTO projects (id, user_id, slug, name) VALUES ($1, $2, 'p', 'P')", [pid, user.id]);
+      await insert(db, pid, "me/ok.md", user.id);
+      await insert(db, pid, "topics/ok.md", null);
+      await expect(insert(db, pid, "me/shared.md", null)).rejects.toThrow(/pages_private_path/);
+      await expect(insert(db, pid, "topics/private.md", user.id)).rejects.toThrow(/pages_private_path/);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("indexes the columns deleting a person looks up", async () => {
+    const db = await freshDb();
+    try {
+      const rows = await db.query<{ indexname: string; indexdef: string }>(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE indexname IN ('revisions_user', 'pages_private_to', 'project_members_user')",
+      );
+      const defs = Object.fromEntries(rows.map((r) => [r.indexname, r.indexdef]));
+      expect(defs.revisions_user).toMatch(/ON public\.revisions USING btree \(user_id\) WHERE \(user_id IS NOT NULL\)/);
+      expect(defs.pages_private_to).toMatch(/ON public\.pages USING btree \(private_to\) WHERE \(private_to IS NOT NULL\)/);
+      expect(defs.project_members_user).toMatch(/ON public\.project_members USING btree \(user_id, slug\)$/);
+    } finally {
+      await db.close();
+    }
+  });
+});
+
 describe("display names", () => {
   it("are trimmed, limited and refuse control characters", async () => {
     const db = await freshDb();
