@@ -108,8 +108,8 @@ describe("sharing projects", () => {
     await svc.createProject(owner.id, { name: "Acme" });
     await svc.shareProjects(owner.id, ["acme"], member.id);
     const page = await svc.getPage(member.id, "acme", "overview.md");
-    await svc.putPage(member.id, "acme", "overview.md", "# Acme\n\nBy Sam.\n", page.version);
-    await svc.appendPage(member.id, "acme", "log.md", "- Sam was here");
+    await svc.putPage(member.id, "acme", "overview.md", "# Acme\n\nBy Sam.\n", page.version, null, { for: "shared" });
+    await svc.appendPage(member.id, "acme", "log.md", "- Sam was here", null, { for: "shared" });
     expect((await svc.getPage(owner.id, "acme", "overview.md")).content).toContain("By Sam.");
 
     expect(await code(svc.updateProject(member.id, "acme", { name: "Mine now" }))).toBe("owner_only");

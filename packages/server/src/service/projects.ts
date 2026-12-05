@@ -11,6 +11,8 @@ import {
   STANDARD_PAGES,
   assertPath,
   assertSlug,
+  isPrivatePath,
+  PRIVATE_PREFIX,
   deriveSlug,
   isStandardPage,
   MAX_GROUP,
@@ -81,6 +83,18 @@ export interface PageMeta {
   sha256: string;
   size: number;
   updatedAt: string;
+  /**
+   * True for a private note (path `me/...`), which only the viewer can see. Absent when the server
+   * has sharing off, so nothing about sharing shows.
+   */
+  private?: boolean;
+}
+
+/** Who a write on a project is for: everyone on it, or the writer alone (a private note). */
+export type Audience = "shared" | "me";
+/** The last argument of every page write. `for` is required on a shared project. */
+export interface WriteOptions {
+  for?: Audience;
 }
 export interface Page extends PageMeta {
   content: string;
@@ -145,6 +159,8 @@ interface PageRow {
   size: number;
   updated_at: Date;
   deleted_at: Date | null;
+  /** The one person who can see this page, or null for a page everyone on the project sees. */
+  private_to: string | null;
 }
 
 const toProject = (r: ProjectRow): Project => ({
@@ -163,16 +179,24 @@ function repoList(v: unknown): string[] {
   const arr = typeof v === "string" ? (JSON.parse(v) as unknown) : v;
   return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
 }
-const toMeta = (r: PageRow): PageMeta => ({
+/** `withPrivate` is the server's sharing setting: with it off, pages carry no private flag. */
+const toMeta = (r: PageRow, withPrivate: boolean): PageMeta => ({
   path: r.path,
   version: r.version,
   sha256: r.sha256,
   size: r.size,
   updatedAt: new Date(r.updated_at).toISOString(),
+  ...(withPrivate ? { private: r.private_to != null } : {}),
 });
-const toPage = (r: PageRow): Page => ({ ...toMeta(r), content: r.content.toString("utf8") });
+const toPage = (r: PageRow, withPrivate: boolean): Page => ({ ...toMeta(r, withPrivate), content: r.content.toString("utf8") });
 
-const PAGE_META_COLS = "id, path, version, sha256, size, updated_at, deleted_at";
+const PAGE_META_COLS = "id, path, version, sha256, size, updated_at, deleted_at, private_to";
+/**
+ * The one rule for private notes, on every page query: shared pages, and the viewer's own private
+ * notes, never anyone else's. `p` is the pages alias with its dot ("" for none); `viewer` is the
+ * SQL parameter holding the viewer's id.
+ */
+const SEEN_BY = (p: string, viewer: string) => `(${p}private_to IS NULL OR ${p}private_to = ${viewer})`;
 const PAGE_COLS = `${PAGE_META_COLS}, content`;
 const MAX_NAME = 200;
 const MAX_DESCRIPTION = 1000;
@@ -181,10 +205,13 @@ const PROJECT_COLS = "id, user_id, slug, name, description, group_name, status, 
 const P_COLS = PROJECT_COLS.split(", ")
   .map((c) => `p.${c}`)
   .join(", ");
-/** Page count and who changed the project last, for the web list; `t` names the projects table. */
-const SUMMARY_COLS = (t: string) => `(SELECT count(*) FROM pages pg WHERE pg.project_id = ${t}.id AND pg.deleted_at IS NULL) AS pages,
+/**
+ * Page count and who changed the project last, for the web list; `t` names the projects table.
+ * $1 must be the viewer's id: someone else's private notes are neither counted nor named.
+ */
+const SUMMARY_COLS = (t: string) => `(SELECT count(*) FROM pages pg WHERE pg.project_id = ${t}.id AND pg.deleted_at IS NULL AND ${SEEN_BY("pg.", "$1")}) AS pages,
                 (SELECT r.actor FROM revisions r JOIN pages pg ON pg.id = r.page_id
-                  WHERE pg.project_id = ${t}.id ORDER BY r.created_at DESC, r.version DESC LIMIT 1) AS last_actor`;
+                  WHERE pg.project_id = ${t}.id AND ${SEEN_BY("pg.", "$1")} ORDER BY r.created_at DESC, r.version DESC LIMIT 1) AS last_actor`;
 /** SQL for a person's name as others see it: their display name, or their email. */
 const NAME_OF = (u: string) => `COALESCE(NULLIF(${u}.display_name, ''), ${u}.email)`;
 /** Bytes of each page read for get_project's first lines (audit D3). */
@@ -308,6 +335,7 @@ function notFoundProject(slug: string): AppError {
 function notFoundPage(slug: string, path: string): AppError {
   return new AppError(404, "not_found", `No page "${path}" in project "${slug}".`);
 }
+/** `current` is already shaped for the viewer (with or without its private flag). */
 function conflict(path: string, current: Page | null): AppError {
   const message = current
     ? `"${path}" has changed: it is now at version ${current.version}. Merge your change into the current content and write again with that version.`
@@ -341,6 +369,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       `This account has reached its storage limit of ${mb(limits.maxBytesPerUser)} (pages plus their recent history). Delete pages or projects you no longer need, or make the page shorter.`,
     );
   const notShared = () => new AppError(404, "not_shared", "This project is no longer shared with you.");
+  const meta = (r: PageRow): PageMeta => toMeta(r, sharingOn);
+  const page = (r: PageRow): Page => toPage(r, sharingOn);
   const sharingOff = () => new AppError(404, "not_found", "Not found.");
 
   /** A project as the viewer sees it: their slug, the owner's group only for the owner, and who else is on it. */
@@ -522,12 +552,69 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     return out;
   }
 
-  async function findPageRow(q: Db, projectId: string, path: string): Promise<PageRow | undefined> {
-    const rows = await q.query<PageRow>(`SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND path = $2`, [
-      projectId,
-      path,
-    ]);
+  /**
+   * The page at a path as the viewer sees it: a shared page, or their own private note, never
+   * someone else's. A `me/` path is only ever a private note once sharing is on; a shared page with
+   * a `me/` path can only predate sharing, and is still found when the viewer has no note there.
+   */
+  async function findPageRow(q: Db, projectId: string, path: string, viewerId: string): Promise<PageRow | undefined> {
+    const rows = await q.query<PageRow>(
+      `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND path = $2 AND ${SEEN_BY("", "$3")}
+        ORDER BY (private_to IS NULL) LIMIT 1`,
+      [projectId, path, viewerId],
+    );
     return rows[0];
+  }
+
+  /** Exactly the shared page (`privateTo` null) or exactly one person's private note at a path: what a write changes. */
+  async function findOwnRow(q: Db, projectId: string, path: string, privateTo: string | null): Promise<PageRow | undefined> {
+    const rows = await q.query<PageRow>(
+      `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND path = $2 AND private_to IS NOT DISTINCT FROM $3`,
+      [projectId, path, privateTo],
+    );
+    return rows[0];
+  }
+
+  /** Paths are checked before any lookup; `me/` paths only exist with sharing on. */
+  const checkPath = (path: string) => assertPath(path, { privateNotes: sharingOn });
+
+  /**
+   * Where a write goes: the stored path and whose private note it is (null for a shared page).
+   * On a shared project the writer must say who it is for, and nothing is written until they do.
+   * On an unshared one a `me/` path is the writer's private note and any other path is shared, as
+   * before. With sharing off there is no `for` at all. Restore (Task 5) uses this too.
+   */
+  function audience(access: Access, viewerId: string, path: string, opts: WriteOptions | undefined): { path: string; privateTo: string | null } {
+    const wanted: unknown = opts?.for;
+    if (!sharingOn) {
+      if (wanted !== undefined) throw new AppError(422, "invalid_body", 'Unknown option "for".');
+      assertPath(path);
+      return { path, privateTo: null };
+    }
+    if (wanted !== undefined && wanted !== "shared" && wanted !== "me") {
+      throw new AppError(422, "invalid_body", 'for must be "shared" or "me".');
+    }
+    let to = wanted as Audience | undefined;
+    if (to === undefined) {
+      if (access.sharing) {
+        throw new AppError(
+          422,
+          "choose_audience",
+          `This project is shared with ${access.sharing.otherName}. Say for: "shared" to write where they can see it, or for: "me" for your private notes.`,
+        );
+      }
+      to = isPrivatePath(path) ? "me" : "shared";
+    }
+    if (to === "shared") {
+      if (isPrivatePath(path)) {
+        throw new AppError(422, "invalid_path", `"${path}" is a private note path. Leave out "${PRIVATE_PREFIX}" to write a shared page, or say for: "me".`);
+      }
+      assertPath(path);
+      return { path, privateTo: null };
+    }
+    const full = isPrivatePath(path) ? path : PRIVATE_PREFIX + path;
+    assertPath(full, { privateNotes: true });
+    return { path: full, privateTo: viewerId };
   }
 
   /** Adds `delta` bytes to the user's storage, refusing to go over the quota. Runs inside the write transaction. */
@@ -554,11 +641,18 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     bytes: Buffer,
     via: Via = "write",
     actor: string | null = null,
+    who: { privateTo?: string | null; writer?: string } = {},
   ): Promise<PageMeta> {
+    const privateTo = who.privateTo ?? null;
+    if (existing && existing.private_to !== privateTo) throw new Error("writeVersion: page and audience disagree");
+    // Shared pages count against the project's owner, a private note against the person it belongs to.
+    const payer = privateTo ?? project.user_id;
     if (!live(existing)) {
+      // Counted as the writer sees the project, so the limit cannot reveal someone else's private notes.
       const [counts] = await tx.query<{ live: string; total: string }>(
-        "SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS live, count(*) AS total FROM pages WHERE project_id = $1",
-        [project.id],
+        `SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS live, count(*) AS total FROM pages
+          WHERE project_id = $1 AND ${SEEN_BY("", "$2")}`,
+        [project.id, who.writer ?? privateTo ?? project.user_id],
       );
       if (Number(counts?.live ?? 0) >= limits.maxPagesPerProject) {
         throw new AppError(422, "quota_exceeded", `A project can have at most ${limits.maxPagesPerProject} pages. Merge or delete pages first.`);
@@ -592,9 +686,9 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       );
     } else {
       rows = await tx.query<PageRow>(
-        `INSERT INTO pages (id, project_id, path, content, search_text, search, version, sha256, size)
-         VALUES ($6, $7, $8, $1, $2, to_tsvector('english', $2), $3, $4, $5) RETURNING ${PAGE_META_COLS}`,
-        [...params, newId(), project.id, path],
+        `INSERT INTO pages (id, project_id, path, content, search_text, search, version, sha256, size, private_to)
+         VALUES ($6, $7, $8, $1, $2, to_tsvector('english', $2), $3, $4, $5, $9) RETURNING ${PAGE_META_COLS}`,
+        [...params, newId(), project.id, path, privateTo],
       );
     }
     const row = rows[0]!;
@@ -615,9 +709,29 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     );
     freed += Number(trimmed?.size ?? 0);
     // New page content replaces the old, and the new revision is a second copy.
-    await charge(tx, project.user_id, bytes.length - (existing?.size ?? 0) + bytes.length - freed);
+    await charge(tx, payer, bytes.length - (existing?.size ?? 0) + bytes.length - freed);
     await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
-    return toMeta(row);
+    return meta(row);
+  }
+
+  /**
+   * Deletes a live page: it keeps a tombstone (so an old base version is a conflict), its earlier
+   * versions go (audit D5), and their bytes go back to whoever they counted against.
+   */
+  async function tombstone(tx: Db, project: ProjectRow, row: PageRow, actor: string | null): Promise<void> {
+    const version = row.version + 1;
+    await tx.query(
+      `UPDATE pages SET content = '\\x'::bytea, search_text = '', search = ''::tsvector, version = $1,
+              sha256 = $2, size = 0, updated_at = now(), deleted_at = now() WHERE id = $3`,
+      [version, sha256Hex(""), row.id],
+    );
+    const [purged] = await tx.query<{ size: string | null }>(
+      "WITH d AS (DELETE FROM revisions WHERE page_id = $1 RETURNING size) SELECT COALESCE(sum(size), 0) AS size FROM d",
+      [row.id],
+    );
+    await tx.query("INSERT INTO revisions (page_id, version, deleted, via, actor) VALUES ($1, $2, true, 'delete', $3)", [row.id, version, actor]);
+    await charge(tx, row.private_to ?? project.user_id, -(row.size + Number(purged?.size ?? 0)));
+    await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
   }
 
   function live(row: PageRow | undefined): row is PageRow {
@@ -631,7 +745,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
    */
   async function fillStandardPages(project: ProjectRow): Promise<void> {
     const rows = await db.query<{ path: string }>(
-      "SELECT path FROM pages WHERE project_id = $1 AND path = ANY($2::text[])",
+      "SELECT path FROM pages WHERE project_id = $1 AND path = ANY($2::text[]) AND private_to IS NULL",
       [project.id, [...STANDARD_PAGES]],
     );
     const have = new Set(rows.map((r) => r.path));
@@ -643,7 +757,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         const [locked] = await tx.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $1 FOR UPDATE`, [project.id]);
         if (!locked) return;
         for (const path of missing) {
-          if (await findPageRow(tx, locked.id, path)) continue;
+          if (await findOwnRow(tx, locked.id, path, null)) continue;
           await writeVersion(tx, locked, undefined, path, Buffer.from(layout.templates[path], "utf8"), "write", "anywhere");
         }
       });
@@ -754,10 +868,10 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
       const rows = await db.query<PageRow>(
-        `SELECT ${PAGE_META_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL ORDER BY path`,
-        [project.id],
+        `SELECT ${PAGE_META_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$2")} ORDER BY path`,
+        [project.id, userId],
       );
-      return { project: present(access), pages: rows.map(toMeta) };
+      return { project: present(access), pages: rows.map(meta) };
     },
 
     /**
@@ -773,25 +887,25 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       await fillStandardPages(project);
       const rows = await db.query<PageRow & { head: Buffer }>(
         `SELECT ${PAGE_META_COLS}, substring(content from 1 for ${HEAD_BYTES}) AS head
-           FROM pages WHERE project_id = $1 AND deleted_at IS NULL ORDER BY path`,
-        [project.id],
+           FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$2")} ORDER BY path`,
+        [project.id, userId],
       );
-      const overviewRow = await findPageRow(db, project.id, "overview.md");
+      const overviewRow = await findOwnRow(db, project.id, "overview.md", null);
       return {
         project: present(access),
         // A cut multi-byte character decodes as U+FFFD; first lines are at most 200 characters anyway.
-        pages: rows.map((r) => ({ ...toMeta(r), firstLine: firstNonEmptyLine(r.head.toString("utf8").replace(/\uFFFD+$/, "")) })),
-        overview: live(overviewRow) ? toPage(overviewRow) : null,
+        pages: rows.map((r) => ({ ...meta(r), firstLine: firstNonEmptyLine(r.head.toString("utf8").replace(/\uFFFD+$/, "")) })),
+        overview: live(overviewRow) ? page(overviewRow) : null,
       };
     },
 
     async getPage(userId: string, slug: string, path: string): Promise<Page> {
-      assertPath(path);
+      checkPath(path);
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
-      const row = await findPageRow(db, project.id, path);
+      const row = await findPageRow(db, project.id, path, userId);
       if (!live(row)) throw notFoundPage(slug, path);
-      return toPage(row);
+      return page(row);
     },
 
     /** Count and total size of a project's live pages, checked before an export starts. */
@@ -799,8 +913,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
       const [row] = await db.query<{ n: string; bytes: string }>(
-        "SELECT count(*) AS n, COALESCE(sum(size), 0) AS bytes FROM pages WHERE project_id = $1 AND deleted_at IS NULL",
-        [project.id],
+        `SELECT count(*) AS n, COALESCE(sum(size), 0) AS bytes FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$2")}`,
+        [project.id, userId],
       );
       return { project: present(access), pages: Number(row?.n ?? 0), bytes: Number(row?.bytes ?? 0) };
     },
@@ -808,85 +922,137 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     /**
      * Live pages in path order, fetched a batch at a time by keyset, so an export holds at most
      * one batch of pages in memory (audit D3). Not a snapshot: a write during a long export may
-     * land on either side of it.
+     * land on either side of it. A legacy shared `me/` page and the viewer's note at the same path
+     * share a key, so the keyset goes by (path, id).
      */
     async *iteratePages(userId: string, slug: string, batch = EXPORT_BATCH): AsyncGenerator<Page> {
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
-      let after = "";
+      let after = ["", ""];
       for (;;) {
         const rows = await db.query<PageRow>(
-          `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND path > $2 ORDER BY path LIMIT $3`,
-          [project.id, after, batch],
+          `SELECT ${PAGE_COLS} FROM pages
+            WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$4")} AND (path, id) > ($2, $3)
+            ORDER BY path, id LIMIT $5`,
+          [project.id, after[0], after[1], userId, batch],
         );
-        for (const r of rows) yield toPage(r);
+        for (const r of rows) yield page(r);
         if (rows.length < batch) return;
-        after = rows[rows.length - 1]!.path;
+        const last = rows[rows.length - 1]!;
+        after = [last.path, last.id];
       }
     },
 
-    async putPage(userId: string, slug: string, path: string, content: unknown, baseVersion: unknown, actor: string | null = null): Promise<PageMeta> {
-      assertPath(path);
+    async putPage(
+      userId: string,
+      slug: string,
+      path: string,
+      content: unknown,
+      baseVersion: unknown,
+      actor: string | null = null,
+      opts?: WriteOptions,
+    ): Promise<PageMeta> {
+      checkPath(path);
       const bytes = checkContent(content);
       const base = checkVersion(baseVersion);
       return db.transaction(async (tx) => {
-        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
-        const row = await findPageRow(tx, project.id, path);
+        const access = await resolveProject(tx, userId, slug, { lock: true });
+        const project = access.row;
+        const to = audience(access, userId, path, opts);
+        const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
+        const who = { privateTo: to.privateTo, writer: userId };
         if (base === 0) {
-          if (live(row)) throw conflict(path, toPage(row));
-          return writeVersion(tx, project, row, path, bytes, "write", actor);
+          if (live(row)) throw conflict(to.path, page(row));
+          return writeVersion(tx, project, row, to.path, bytes, "write", actor, who);
         }
         // Deleted or never created: the client's version cannot match, so it is a conflict with current null.
-        if (!live(row)) throw conflict(path, null);
-        if (row.version !== base) throw conflict(path, toPage(row));
-        if (row.content.equals(bytes)) return toMeta(row);
-        return writeVersion(tx, project, row, path, bytes, "write", actor);
+        if (!live(row)) throw conflict(to.path, null);
+        if (row.version !== base) throw conflict(to.path, page(row));
+        if (row.content.equals(bytes)) return meta(row);
+        return writeVersion(tx, project, row, to.path, bytes, "write", actor, who);
       });
     },
 
-    async appendPage(userId: string, slug: string, path: string, content: unknown, actor: string | null = null): Promise<PageMeta> {
-      assertPath(path);
+    async appendPage(
+      userId: string,
+      slug: string,
+      path: string,
+      content: unknown,
+      actor: string | null = null,
+      opts?: WriteOptions,
+    ): Promise<PageMeta> {
+      checkPath(path);
       checkContent(content);
       return db.transaction(async (tx) => {
-        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
-        const row = await findPageRow(tx, project.id, path);
-        if (!live(row)) throw notFoundPage(slug, path);
+        const access = await resolveProject(tx, userId, slug, { lock: true });
+        const project = access.row;
+        const to = audience(access, userId, path, opts);
+        const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
+        if (!live(row)) throw notFoundPage(slug, to.path);
         const sep = row.content.length === 0 || row.content[row.content.length - 1] === 0x0a ? "" : "\n";
         const bytes = Buffer.concat([row.content, Buffer.from(sep + (content as string), "utf8")]);
         if (bytes.length > MAX_PAGE_BYTES) {
           throw new AppError(422, "too_large", `Pages are limited to ${MAX_PAGE_BYTES} bytes; this append would make it ${bytes.length}.`);
         }
-        return writeVersion(tx, project, row, path, bytes, "append", actor);
+        return writeVersion(tx, project, row, to.path, bytes, "append", actor, { privateTo: to.privateTo, writer: userId });
       });
     },
 
-    async deletePage(userId: string, slug: string, path: string, baseVersion: unknown, actor: string | null = null): Promise<void> {
-      assertPath(path);
+    async deletePage(
+      userId: string,
+      slug: string,
+      path: string,
+      baseVersion: unknown,
+      actor: string | null = null,
+      opts?: WriteOptions,
+    ): Promise<void> {
+      checkPath(path);
       const base = checkVersion(baseVersion);
       await db.transaction(async (tx) => {
-        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
+        const access = await resolveProject(tx, userId, slug, { lock: true });
+        const project = access.row;
+        const to = audience(access, userId, path, opts);
         // After the project lookup, so someone else's slug is a 404 whatever the path.
-        if (isStandardPage(path)) {
-          throw new AppError(422, "standard_page", `"${path}" is a standard page and cannot be deleted. It can be emptied.`);
+        if (isStandardPage(to.path)) {
+          throw new AppError(422, "standard_page", `"${to.path}" is a standard page and cannot be deleted. It can be emptied.`);
         }
-        const row = await findPageRow(tx, project.id, path);
-        if (!row) throw notFoundPage(slug, path);
-        if (!live(row)) throw conflict(path, null);
-        if (row.version !== base) throw conflict(path, toPage(row));
-        const version = row.version + 1;
-        await tx.query(
-          `UPDATE pages SET content = '\\x'::bytea, search_text = '', search = ''::tsvector, version = $1,
-                  sha256 = $2, size = 0, updated_at = now(), deleted_at = now() WHERE id = $3`,
-          [version, sha256Hex(""), row.id],
-        );
-        // A deleted page's earlier versions go with it (audit D5); the tombstone revision stays.
-        const [purged] = await tx.query<{ size: string | null }>(
-          "WITH d AS (DELETE FROM revisions WHERE page_id = $1 RETURNING size) SELECT COALESCE(sum(size), 0) AS size FROM d",
-          [row.id],
-        );
-        await tx.query("INSERT INTO revisions (page_id, version, deleted, via, actor) VALUES ($1, $2, true, 'delete', $3)", [row.id, version, actor]);
-        await charge(tx, project.user_id, -(row.size + Number(purged?.size ?? 0)));
-        await tx.query("UPDATE projects SET updated_at = now() WHERE id = $1", [project.id]);
+        const row = await findOwnRow(tx, project.id, to.path, to.privateTo);
+        if (!row) throw notFoundPage(slug, to.path);
+        if (!live(row)) throw conflict(to.path, null);
+        if (row.version !== base) throw conflict(to.path, page(row));
+        await tombstone(tx, project, row, actor);
+      });
+    },
+
+    /**
+     * Makes one of the viewer's private notes (`me/<path>`) a shared page at `<path>`. The shared
+     * page starts fresh, with none of the note's private history, and the note is deleted. A shared
+     * page already at that path is never overwritten. Widens who can see something, so callers ask
+     * for a recent sign-in first; no agent tool calls this.
+     */
+    async movePrivateToShared(userId: string, slug: string, path: string, actor: string | null = null): Promise<PageMeta> {
+      if (!sharingOn) throw sharingOff();
+      checkPath(path);
+      if (!isPrivatePath(path)) throw new AppError(422, "invalid_path", `"${path}" is not a private note. Private notes start with "${PRIVATE_PREFIX}".`);
+      const target = path.slice(PRIVATE_PREFIX.length);
+      return db.transaction(async (tx) => {
+        const access = await resolveProject(tx, userId, slug, { lock: true });
+        const project = access.row;
+        const note = await findOwnRow(tx, project.id, path, userId);
+        if (!live(note)) throw notFoundPage(slug, path);
+        const shared = await findOwnRow(tx, project.id, target, null);
+        if (live(shared)) {
+          throw new AppError(409, "exists", `There is already a shared page "${target}". Rename your note or merge it into that page.`);
+        }
+        // A deleted shared page at that path keeps its number sequence; its old versions are gone already.
+        const moved = await writeVersion(tx, project, shared, target, note.content, "write", actor, { writer: userId });
+        await tombstone(tx, project, note, actor);
+        await tx.query("INSERT INTO project_events (project_id, kind, user_id, path) VALUES ($1, 'moved_to_shared', $2, $3)", [
+          project.id,
+          userId,
+          target,
+        ]);
+        return moved;
       });
     },
 
@@ -899,13 +1065,16 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       return db.transaction(async (tx) => {
         const project = (await resolveProject(tx, userId, slug, { lock: true, ownerOnly: true })).row;
         const rescued = await rescueMembers(tx, project);
-        const [sizes] = await tx.query<{ bytes: string }>(
-          `SELECT COALESCE((SELECT sum(size) FROM pages WHERE project_id = $1), 0)
-                + COALESCE((SELECT sum(r.size) FROM revisions r JOIN pages p ON p.id = r.page_id WHERE p.project_id = $1), 0) AS bytes`,
-          [project.id],
+        // Each page's bytes go back to whoever they counted against: the owner for shared pages and
+        // their own notes, anyone else for private notes still here (none, after the rescue above).
+        const sizes = await tx.query<{ payer: string; bytes: string }>(
+          `SELECT COALESCE(p.private_to, $2) AS payer,
+                  sum(p.size + COALESCE((SELECT sum(r.size) FROM revisions r WHERE r.page_id = p.id), 0)) AS bytes
+             FROM pages p WHERE p.project_id = $1 GROUP BY 1 ORDER BY 1`,
+          [project.id, project.user_id],
         );
         await tx.query("DELETE FROM projects WHERE id = $1", [project.id]);
-        await charge(tx, userId, -Number(sizes?.bytes ?? 0));
+        for (const s of sizes) await charge(tx, s.payer, -Number(s.bytes));
         return rescued;
       });
     },
@@ -932,18 +1101,18 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const rows = await db.query<PageRow & { last_actor: string | null }>(
         `SELECT ${PAGE_META_COLS},
                 (SELECT r.actor FROM revisions r WHERE r.page_id = pages.id ORDER BY r.version DESC LIMIT 1) AS last_actor
-           FROM pages WHERE project_id = $1 AND deleted_at IS NULL ORDER BY path`,
-        [project.id],
+           FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$2")} ORDER BY path`,
+        [project.id, userId],
       );
-      return { project: present(access), pages: rows.map((r) => ({ ...toMeta(r), lastActor: r.last_actor })) };
+      return { project: present(access), pages: rows.map((r) => ({ ...meta(r), lastActor: r.last_actor })) };
     },
 
     /** The kept versions of one page, newest first. */
     async listRevisions(userId: string, slug: string, path: string): Promise<Revision[]> {
-      assertPath(path);
+      checkPath(path);
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
-      const row = await findPageRow(db, project.id, path);
+      const row = await findPageRow(db, project.id, path, userId);
       if (!row) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
         "SELECT version, size, via, actor, deleted, created_at FROM revisions WHERE page_id = $1 ORDER BY version DESC",
@@ -966,10 +1135,10 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       path: string,
       version: number,
     ): Promise<{ revision: Revision & { content: string }; previous: string | null; current: number | null }> {
-      assertPath(path);
+      checkPath(path);
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
-      const row = await findPageRow(db, project.id, path);
+      const row = await findPageRow(db, project.id, path, userId);
       if (!row || !Number.isSafeInteger(version)) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; content: Buffer | null; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
         `SELECT version, content, size, via, actor, deleted, created_at FROM revisions
@@ -1004,23 +1173,23 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const project = access.row;
       await fillStandardPages(project);
       const rows = await db.query<PageRow>(
-        `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND path = ANY($2::text[])`,
+        `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND path = ANY($2::text[]) AND private_to IS NULL`,
         [project.id, [...STANDARD_PAGES]],
       );
       const pages: Partial<Record<StandardPath, Page>> = {};
-      for (const r of rows) pages[r.path as StandardPath] = toPage(r);
+      for (const r of rows) pages[r.path as StandardPath] = page(r);
       const recent = await db.query<{ path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
         `SELECT p.path, r.version, r.via, r.actor, r.deleted, r.created_at
            FROM revisions r JOIN pages p ON p.id = r.page_id
-          WHERE p.project_id = $1 AND (r.actor IS NULL OR r.actor <> 'anywhere')
+          WHERE p.project_id = $1 AND (r.actor IS NULL OR r.actor <> 'anywhere') AND ${SEEN_BY("p.", "$2")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT 6`,
-        [project.id],
+        [project.id, userId],
       );
       const stale = await db.query<{ path: string; updated_at: Date }>(
         `SELECT path, updated_at FROM pages
-          WHERE project_id = $1 AND deleted_at IS NULL AND updated_at < now() - make_interval(days => $2)
+          WHERE project_id = $1 AND deleted_at IS NULL AND updated_at < now() - make_interval(days => $2) AND ${SEEN_BY("", "$3")}
           ORDER BY updated_at`,
-        [project.id, staleDays],
+        [project.id, staleDays, userId],
       );
       return {
         project: present(access),
@@ -1042,13 +1211,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, r.actor, r.deleted, r.created_at,
                 (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
-          WHERE pr.user_id = $1
+          WHERE pr.user_id = $1 AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
       const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via, r.actor,
                 r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
            LEFT JOIN project_members m ON m.project_id = pr.id AND m.user_id = $1 AND m.removed_at IS NULL
-          WHERE pr.user_id = $1 OR m.user_id IS NOT NULL
+          WHERE (pr.user_id = $1 OR m.user_id IS NOT NULL) AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
       const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
         sharingOn ? sharedSql : ownSql,
@@ -1082,7 +1251,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       if (slug !== undefined) {
         const access = await resolveProject(db, userId, slug);
         if (!query.trim()) return [];
-        return db.query<SearchResult>(searchSql(true), [access.row.id, query, access.viewerSlug]);
+        return db.query<SearchResult>(searchSql(true), [access.row.id, query, access.viewerSlug, userId]);
       }
       if (!query.trim()) return [];
       return db.query<SearchResult>(searchSql(false, sharingOn), [userId, query]);
@@ -1219,8 +1388,9 @@ export type Service = ReturnType<typeof createService>;
  * (audit D4).
  */
 export function searchSql(withProject: boolean, sharing = false): string {
-  // In one project ($1 its id, $3 the viewer's slug for it, access already checked); across the
-  // person's own projects ($1 their id), plus those shared with them now when sharing is on.
+  // In one project ($1 its id, $3 the viewer's slug for it, $4 the viewer's id, access already
+  // checked); across the person's own projects ($1 their id), plus those shared with them now when
+  // sharing is on. Either way, never someone else's private notes.
   const project = withProject ? "$3::text" : sharing ? "CASE WHEN pr.user_id = $1 THEN pr.slug ELSE pm.slug END" : "pr.slug";
   const members = !withProject && sharing ? "LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = $1 AND pm.removed_at IS NULL" : "";
   const where = withProject ? "pr.id = $1" : sharing ? "(pr.user_id = $1 OR pm.user_id IS NOT NULL)" : "pr.user_id = $1";
@@ -1232,7 +1402,7 @@ export function searchSql(withProject: boolean, sharing = false): string {
                     JOIN projects pr ON pr.id = p.project_id
                     ${members}
                     CROSS JOIN websearch_to_tsquery('english', $2) AS q
-                   WHERE ${where} AND p.deleted_at IS NULL AND p.search @@ q
+                   WHERE ${where} AND p.deleted_at IS NULL AND ${SEEN_BY("p.", withProject ? "$4" : "$1")} AND p.search @@ q
                    ORDER BY rank DESC, project, p.path
                    LIMIT 20) m
             JOIN pages p ON p.id = m.id

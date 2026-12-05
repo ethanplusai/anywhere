@@ -19,7 +19,9 @@ export type ErrorCode =
   | "not_shared"
   | "owner_only"
   | "not_collaborator"
-  | "already_shared";
+  | "already_shared"
+  | "choose_audience"
+  | "exists";
 
 /** An error the HTTP API, MCP tools and web pages all know how to present. */
 export class AppError extends Error {
