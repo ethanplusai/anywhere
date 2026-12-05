@@ -4,7 +4,9 @@ import type { User } from "../auth/users.js";
 import type { Deps } from "../deps.js";
 import { clientIp } from "../http.js";
 import type { Mail } from "../mail/mailer.js";
-import { securityEmail } from "../mail/templates.js";
+import { accessEndedEmail, securityEmail } from "../mail/templates.js";
+import { cleanName } from "../service/names.js";
+import type { RescuedMember } from "../service/projects.js";
 
 /** The browser and network a request came from, coarse enough to show the owner and no more. */
 export function placeOf(c: Context, deps: Deps): RequestPlace {
@@ -54,4 +56,44 @@ export async function notify(deps: Deps, c: Context, user: User, kind: EventKind
   if (!template || opts.email === false || deps.local) return;
   const t = template(detail, deps.brand.productName);
   await sendQuietly(deps, securityEmail(deps.brand, opts.to ?? user.email, t.subject, t.heading, t.lines, { when: new Date(), ...place }, `notice-${kind}`));
+}
+
+/**
+ * Tells someone other than the person acting: a security event on their account and, when given, an
+ * email. No browser or network is recorded: those are the actor's, not theirs to see.
+ */
+export async function tell(deps: Deps, userId: string, kind: EventKind, detail: string, mail?: Mail): Promise<void> {
+  await recordEvent(deps.db, userId, kind, detail, { device: "", ip: "" });
+  if (mail && !deps.local) await sendQuietly(deps, mail);
+}
+
+/** A person's name and email for a notice, the name cleaned of hidden characters. */
+export async function personOf(deps: Deps, userId: string): Promise<{ id: string; name: string; email: string } | null> {
+  const rows = await deps.db.query<{ display_name: string; email: string }>("SELECT display_name, email FROM users WHERE id = $1", [userId]);
+  const r = rows[0];
+  return r ? { id: userId, name: cleanName(r.display_name || r.email), email: r.email } : null;
+}
+
+/** "Your private notes from it are now in your project “X (my notes)”.", or nothing when none were saved. */
+export async function rescuedLine(deps: Deps, userId: string, slug: string | null): Promise<string[]> {
+  if (!slug) return [];
+  const rows = await deps.db.query<{ name: string }>("SELECT name FROM projects WHERE user_id = $1 AND slug = $2", [userId, slug]);
+  const name = cleanName(rows[0]?.name ?? slug, 200);
+  return [`Your private notes from it are now in a project of your own, “${name}”.`];
+}
+
+/**
+ * Tells each member of a deleted shared project (or of every shared project of a deleted account)
+ * that their access ended, naming the project and where their private notes went. Never contents.
+ */
+export async function tellMembersDeleted(deps: Deps, ownerName: string, members: RescuedMember[], how: "project" | "account"): Promise<void> {
+  const owner = cleanName(ownerName);
+  for (const m of members) {
+    const who = await personOf(deps, m.memberId);
+    if (!who) continue;
+    const project = cleanName(m.projectName, 200);
+    const subject = how === "project" ? `${owner} deleted ${project}` : `${project} is gone: ${owner} deleted their account`;
+    const first = how === "project" ? `${owner} deleted ${project}, which they had shared with you. You no longer have access to it.` : `${owner} deleted their account, and with it ${project}, which they had shared with you.`;
+    await tell(deps, m.memberId, "project_unshared", subject, accessEndedEmail(deps.brand, who.email, subject, [first, ...(await rescuedLine(deps, m.memberId, m.rescued))]));
+  }
 }

@@ -9,6 +9,7 @@ import { listGrants } from "../oauth/grants.js";
 import { AppError } from "../service/errors.js";
 import { registerAccountRoutes, settingsPage } from "./account.js";
 import { registerPageRoutes } from "./pages.js";
+import { registerCollaboratorRoutes } from "./collaborators.js";
 import { registerInstructionRoutes } from "./instructions.js";
 import { registerSkillRoutes } from "./skills.js";
 import { registerOnboarding } from "./onboarding.js";
@@ -45,6 +46,7 @@ async function viewWith(deps: Deps, c: C, title: string, body: Html, status: Sta
       siteUrl: deps.config.siteUrl,
       ...(banner ? { banner } : {}),
       report: !!user && !!deps.config.mail.supportEmail,
+      sharing: deps.config.sharing,
     }),
     status,
   );
@@ -193,6 +195,8 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
 
   // ---------- projects, pages, history, search ----------
 
+  // Before the page routes: "/projects/:slug/pages/me/*/make-shared" would otherwise read as a page.
+  if (config.sharing) registerCollaboratorRoutes(app, deps, { view, csrfField, requireUser });
   registerPageRoutes(app, deps, { view, csrfField, requireUser });
   registerSkillRoutes(app, deps, { view, csrfField, requireUser });
   registerInstructionRoutes(app, deps, { view, csrfField, requireUser });

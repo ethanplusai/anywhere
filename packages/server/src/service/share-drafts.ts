@@ -1,6 +1,8 @@
 import { newId } from "../auth/crypto.js";
+import { recordEvent } from "../auth/events.js";
 import type { Db } from "../db/db.js";
 import { AppError } from "./errors.js";
+import { cleanName } from "./names.js";
 
 /*
  * Share drafts: an agent's suggestion to share some of the person's projects with one of their
@@ -20,6 +22,8 @@ export interface ShareDraft {
   collaboratorName: string;
   /** The drafted projects the owner still owns, by their current slug and name. */
   projects: { id: string; slug: string; name: string }[];
+  /** How many drafted projects the owner no longer has (deleted since): approving such a draft is refused. */
+  dropped: number;
   actor: string | null;
   createdAt: string;
   expiresAt: string;
@@ -61,6 +65,7 @@ export function createShareDraftsService(db: Db, opts: { now?: () => number } = 
       collaboratorId: r.collaborator_id,
       collaboratorName: r.collaborator_name,
       projects,
+      dropped: new Set(ids).size - projects.length,
       actor: r.actor,
       createdAt: iso(r.created_at),
       expiresAt: iso(r.expires_at),
@@ -122,7 +127,11 @@ export function createShareDraftsService(db: Db, opts: { now?: () => number } = 
          VALUES ($1, $2, $3, $4::jsonb, $5, $6::timestamptz, $6::timestamptz + make_interval(days => $7))`,
         [id, ownerId, collaboratorId, JSON.stringify(owned.map((p) => p.id)), actor, created, DRAFT_DAYS],
       );
-      return view(await pending(ownerId, id));
+      const draft = await view(await pending(ownerId, id));
+      // On the security page, so a draft the person did not ask for is noticed. No email.
+      const n = draft.projects.length;
+      await recordEvent(db, ownerId, "share_drafted", `Share ${n} project${n === 1 ? "" : "s"} with ${cleanName(draft.collaboratorName)}`, { device: "", ip: "" });
+      return draft;
     },
 
     /** One of the owner's drafts that is still waiting. */

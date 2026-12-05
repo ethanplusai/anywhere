@@ -61,6 +61,17 @@ export interface Access {
   sharing: Sharing | null;
 }
 
+/** One share ended when two people stopped being collaborators. */
+export interface EndedShare {
+  /** The owner's slug. */
+  slug: string;
+  name: string;
+  ownerId: string;
+  memberId: string;
+  /** Slug of the new project holding the member's private notes, or null when they had none. */
+  rescued: string | null;
+}
+
 /** A member whose private notes were saved when a shared project or its owner's account was deleted. */
 export interface RescuedMember {
   memberId: string;
@@ -566,6 +577,43 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     const [actor, other] = kind === "unshared" ? [project.user_id, memberId] : [memberId, project.user_id];
     await tx.query(`INSERT INTO project_events (project_id, kind, user_id, other_user_id, person_name) VALUES ($1, $2, $3::text, $4, ${NAME_NOW("$3::text")})`, [project.id, kind, actor, other]);
     return opts.rescue === false ? null : rescueNotes(tx, project, memberId);
+  }
+
+  /** Ends every share between two people, both ways. `a` is the person doing it. */
+  async function unshareBetween(tx: Db, a: string, b: string): Promise<EndedShare[]> {
+    const rows = await tx.query<ProjectRow & { member_id: string }>(
+      `SELECT ${P_COLS}, m.user_id AS member_id FROM project_members m JOIN projects p ON p.id = m.project_id
+        WHERE m.removed_at IS NULL AND ((p.user_id = $1 AND m.user_id = $2) OR (p.user_id = $2 AND m.user_id = $1))
+        ORDER BY p.id FOR UPDATE OF p`,
+      [a, b],
+    );
+    const out: EndedShare[] = [];
+    for (const r of rows) {
+      const rescued = await endMembership(tx, r, r.member_id, r.user_id === a ? "unshared" : "left");
+      out.push({ slug: r.slug, name: r.name, ownerId: r.user_id, memberId: r.member_id, rescued });
+    }
+    return out;
+  }
+
+  /**
+   * Turns one of the owner's shared pages into their private note at `me/<path>`, keeping its
+   * history (revisions follow the page). Standard pages stay shared. The owner pays for both
+   * shared pages and their own notes, so storage does not change.
+   */
+  async function makePrivate(tx: Db, project: ProjectRow, ownerId: string, path: string): Promise<void> {
+    if (typeof path !== "string") throw new AppError(422, "invalid_body", "Choose pages by their path.");
+    checkPath(path);
+    if (isPrivatePath(path)) throw new AppError(422, "invalid_path", `"${path}" is already a private note.`);
+    if (isStandardPage(path)) throw new AppError(422, "standard_page", `"${path}" is a standard page and stays shared. Empty it first if it holds anything private.`);
+    const row = await findOwnRow(tx, project.id, path, null);
+    if (!live(row)) throw notFoundPage(project.slug, path);
+    const target = PRIVATE_PREFIX + path;
+    const note = await findOwnRow(tx, project.id, target, ownerId);
+    const noteId = note?.id;
+    if (live(note)) throw new AppError(409, "exists", `You already have a private note "${target}". Rename or merge it first.`);
+    // A deleted note there keeps only a tombstone; it gives way.
+    if (noteId) await tx.query("DELETE FROM pages WHERE id = $1", [noteId]);
+    await tx.query("UPDATE pages SET path = $2, private_to = $3 WHERE id = $1", [row.id, target, ownerId]);
   }
 
   type Visible = ProjectRow & { view_slug: string; role: "owner" | "member"; other_id: string | null; other_name: string | null };
@@ -1487,7 +1535,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
      * member for now. The member gets the project under its own slug, or `<slug>-2` and so on when
      * they already use that slug.
      */
-    async shareProjects(ownerId: string, slugs: string[], collaboratorId: string): Promise<Project[]> {
+    async shareProjects(ownerId: string, slugs: string[], collaboratorId: string, opts: { keepPrivate?: Record<string, string[]> } = {}): Promise<Project[]> {
       if (!sharingOn) throw sharingOff();
       if (!Array.isArray(slugs) || !slugs.length || slugs.length > limits.maxProjectsPerUser || slugs.some((x) => typeof x !== "string")) {
         throw new AppError(422, "invalid_body", "Choose at least one project to share.");
@@ -1498,7 +1546,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       return db.transaction(async (tx) => {
         // Checked inside the transaction, so a collaborator removed a moment ago is not shared with.
         const [x, y] = ownerId < collaboratorId ? [ownerId, collaboratorId] : [collaboratorId, ownerId];
-        const pair = await tx.query("SELECT 1 FROM collaborators WHERE user_a = $1 AND user_b = $2", [x, y]);
+        // FOR SHARE: removing the collaborator deletes this row first, so the two wait for each other.
+        const pair = await tx.query("SELECT 1 FROM collaborators WHERE user_a = $1 AND user_b = $2 FOR SHARE", [x, y]);
         if (!pair[0]) throw notCollaborator();
         const otherName = await nameOrEmail(tx, collaboratorId);
         const chosen: Access[] = [];
@@ -1508,6 +1557,12 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
             throw new AppError(409, "already_shared", "A project can be shared with one person for now.", { project: access.viewerSlug });
           }
           chosen.push(access);
+        }
+        // Pages the owner keeps to themself become their private notes first, history and all.
+        for (const [slug, paths] of Object.entries(opts.keepPrivate ?? {})) {
+          const access = chosen.find((a) => a.viewerSlug === slug);
+          if (!access) throw new AppError(422, "invalid_body", `"${slug.slice(0, 64)}" is not one of the projects being shared.`);
+          for (const path of [...new Set(paths)]) await makePrivate(tx, access.row, ownerId, path);
         }
         // Projects first, then the member: the same order unshare and rescue take their locks in.
         await lockUser(tx, collaboratorId);
@@ -1558,21 +1613,21 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
      * Ends every share between two people, in both directions, before they stop being collaborators.
      * `a` is the person doing it. Each project is returned with its owner's slug.
      */
-    async unshareAllBetween(a: string, b: string): Promise<{ slug: string; name: string; ownerId: string }[]> {
+    async unshareAllBetween(a: string, b: string): Promise<EndedShare[]> {
       if (!sharingOn) return [];
+      return db.transaction((tx) => unshareBetween(tx, a, b));
+    },
+
+    /**
+     * Two people stop being collaborators: the pair goes and every share between them ends, in one
+     * transaction. The pair row is deleted first; shareProjects reads it FOR SHARE, so a share that
+     * started before this waits to be ended here, and one that starts after finds no pair.
+     */
+    async endCollaboration(a: string, b: string): Promise<EndedShare[]> {
+      const [x, y] = a < b ? [a, b] : [b, a];
       return db.transaction(async (tx) => {
-        const rows = await tx.query<ProjectRow & { member_id: string }>(
-          `SELECT ${P_COLS}, m.user_id AS member_id FROM project_members m JOIN projects p ON p.id = m.project_id
-            WHERE m.removed_at IS NULL AND ((p.user_id = $1 AND m.user_id = $2) OR (p.user_id = $2 AND m.user_id = $1))
-            ORDER BY p.id FOR UPDATE OF p`,
-          [a, b],
-        );
-        const out: { slug: string; name: string; ownerId: string }[] = [];
-        for (const r of rows) {
-          await endMembership(tx, r, r.member_id, r.user_id === a ? "unshared" : "left");
-          out.push({ slug: r.slug, name: r.name, ownerId: r.user_id });
-        }
-        return out;
+        await tx.query("DELETE FROM collaborators WHERE user_a = $1 AND user_b = $2", [x, y]);
+        return sharingOn ? unshareBetween(tx, a, b) : [];
       });
     },
 

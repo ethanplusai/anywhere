@@ -4,6 +4,8 @@ import { mcpUrl, type Deps, type Env } from "../deps.js";
 import { exportResponse } from "../export/zip.js";
 import { errorResponse, readJsonObject } from "../http.js";
 import { AppError } from "../service/errors.js";
+import { nameOrEmail } from "../auth/users.js";
+import { tellMembersDeleted } from "../web/notify.js";
 import type { WriteOptions } from "../service/projects.js";
 import { SKILL_LIMITS, type SkillFileInput } from "../skills/bundle.js";
 
@@ -90,7 +92,9 @@ export function apiRoutes(deps: Deps): Hono<Env> {
     if (c.req.query("confirm") !== slug) {
       throw new AppError(422, "invalid_body", `To delete the project, repeat its slug: ?confirm=${slug}.`);
     }
-    await service.deleteProject(c.get("userId"), slug);
+    const members = await service.deleteProject(c.get("userId"), slug);
+    // Members of a shared project are told, as from the browser.
+    await tellMembersDeleted(deps, await nameOrEmail(deps.db, c.get("userId")), members, "project");
     return c.json({ deleted: true });
   });
 

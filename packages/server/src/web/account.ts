@@ -1,15 +1,17 @@
 import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
 import { deleteUserSessions, isRecent } from "../auth/sessions.js";
-import { deleteUser } from "../auth/users.js";
+import { deleteUser, getDisplayName, nameOrEmail, setDisplayName } from "../auth/users.js";
 import { unlimited } from "../config.js";
 import type { Deps } from "../deps.js";
 import { listGrants, revokeAllGrants, revokeGrant } from "../oauth/grants.js";
 import { deletedEmail, problemReport } from "../mail/templates.js";
-import { notify, sendQuietly } from "./notify.js";
+import { AppError } from "../service/errors.js";
+import { cleanName } from "../service/names.js";
+import { notify, sendQuietly, tellMembersDeleted } from "./notify.js";
 import { meterClass, usageBanner } from "./limits.js";
 import { ago, appBadge, bytes, dateLabel, flash, icon, mark, type Flash, type Html } from "./render.js";
-import { clearSessionCookie, csrfOk, type WebEnv } from "./session.js";
+import { clearSessionCookie, csrfOk, safeNext, type WebEnv } from "./session.js";
 
 type C = Context<WebEnv>;
 type Status = 200 | 400 | 403 | 404 | 409 | 422 | 429;
@@ -102,9 +104,11 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     "disconnected-all": { kind: "ok", text: "Every app was disconnected." },
   };
 
-  async function accountPage(c: C, notice?: Flash, status: Status = 200) {
+  async function accountPage(c: C, notice?: Flash, status: Status = 200, nameValue?: string) {
     const user = c.get("user")!;
     const usage = await service.usage(user.id);
+    // Display names exist for sharing: with it off, the field is not shown.
+    const name = config.sharing ? (nameValue ?? (await getDisplayName(db, user.id))) : "";
     const pct = Math.min(100, Math.round((usage.bytes / Math.max(usage.limits.maxBytesPerUser, 1)) * 100));
     const banner = usageBanner(usage);
     return settingsPage(
@@ -127,6 +131,22 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
             <form method="post" action="/signout">${h.csrfField(c)}<button type="submit" class="secondary btn-sm">${deps.local ? "Lock this browser" : "Sign out"}</button></form>
           </div>
         </section>
+
+        ${config.sharing
+          ? html`<section class="section" id="name">
+              <h2>Your name</h2>
+              <form method="post" action="/account/name" class="card stack">
+                ${h.csrfField(c)}
+                <input type="hidden" name="next" value="/account" />
+                <div class="field">
+                  <label for="display-name">Name</label>
+                  <input id="display-name" type="text" name="name" maxlength="60" value="${name}" autocomplete="name" required />
+                  <p class="hint">Collaborators see this name with your email, and so do their agents.</p>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn-sm">Save name</button></div>
+              </form>
+            </section>`
+          : ""}
 
         <section class="section">
           <h2>Usage</h2>
@@ -236,7 +256,38 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     );
   }
 
-  app.get("/account", async (c) => h.requireUser(c) ?? accountPage(c));
+  app.get("/account", async (c) => h.requireUser(c) ?? accountPage(c, c.req.query("done") === "name" ? { kind: "ok", text: "Name saved." } : undefined));
+
+  if (config.sharing) {
+    // The name collaborators see. Asked for on the Collaborators page first, editable here.
+    app.post("/account/name", async (c) => {
+      const gate = h.requireUser(c);
+      if (gate) return gate;
+      const form = await c.req.parseBody();
+      const next = safeNext(form.next);
+      const back = next === "/account" ? "/account?done=name" : next;
+      if (!csrfOk(c, form._csrf)) return expired(c, next);
+      const value = str(form.name);
+      try {
+        await setDisplayName(db, c.get("user")!.id, value);
+      } catch (err) {
+        if (err instanceof AppError && err.code === "invalid_name") {
+          if (next === "/account") return accountPage(c, { kind: "error", text: err.message }, 422, value.slice(0, 60));
+          return h.view(
+            c,
+            "Your name",
+            html`<div class="settings-body">
+              ${flash({ kind: "error", text: err.message })}
+              <div class="actions"><a class="btn" href="${next}">Try again</a></div>
+            </div>`,
+            422,
+          );
+        }
+        throw err;
+      }
+      return c.redirect(back, 302);
+    });
+  }
 
   function reportPage(c: C, opts: { error?: string; message?: string; where?: string; done?: boolean } = {}, status: Status = 200) {
     const where = opts.where ?? (c.req.query("from") ?? "");
@@ -334,9 +385,11 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     const stale = requireRecent(c, deps, "/account#delete");
     if (stale) return stale;
     // Members of this person's shared projects keep their private notes, moved into projects of their own.
-    await service.prepareAccountDeletion(user.id);
+    const ownerName = await nameOrEmail(db, user.id);
+    const members = await service.prepareAccountDeletion(user.id);
     await deleteUser(db, user.id);
     await sendQuietly(deps, deletedEmail(deps.brand, user.email));
+    await tellMembersDeleted(deps, ownerName, members, "account");
     clearSessionCookie(c, config);
     c.set("user", null);
     return h.view(
@@ -357,7 +410,10 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
       `Delete ${project.name}`,
       html`<div class="settings-body">
         <div class="crumbs"><a href="/projects">Projects</a> / <a href="/projects/${slug}">${project.name}</a> /</div>
-        <div class="head"><div><h1>Delete ${project.name}?</h1><p>All ${pages.length} pages and their history are removed for you and every connected agent. This cannot be undone.</p></div></div>
+        <div class="head"><div><h1>Delete ${project.name}?</h1><p>All ${pages.length} pages and their history are removed for you and every connected agent. This cannot be undone.</p>
+          ${project.sharing?.role === "owner"
+            ? html`<p><strong>${cleanName(project.sharing.otherName)} loses access</strong>, and every agent they connect. They are told, and their private notes on it are saved for them.</p>`
+            : ""}</div></div>
         ${flash(error ? { kind: "error", text: error } : null)}
         <div class="card row-card" style="margin-block-end:1rem">
           <p class="muted">Want a copy first? The zip has every page as a markdown file.</p>
@@ -386,7 +442,8 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     if (str(form.confirm).trim() !== project.slug) return deleteProjectPage(c, slug, "Type the slug exactly to delete the project.", 422);
     const stale = requireRecent(c, deps, `/projects/${slug}/delete`);
     if (stale) return stale;
-    await service.deleteProject(userId, project.slug);
+    const members = await service.deleteProject(userId, project.slug);
+    await tellMembersDeleted(deps, await nameOrEmail(db, userId), members, "project");
     return c.redirect("/projects", 302);
   });
 }

@@ -22,7 +22,12 @@ export type EventKind =
   | "signed_out_everywhere"
   | "session_ended"
   | "export"
-  | "skill_published";
+  | "skill_published"
+  | "collaborator_added"
+  | "collaborator_removed"
+  | "project_shared"
+  | "project_unshared"
+  | "share_drafted";
 
 export interface RequestPlace {
   device: string;
@@ -130,5 +135,16 @@ export function eventLabel(e: Pick<SecurityEvent, "kind" | "detail">): string {
       return "Downloaded all projects";
     case "skill_published":
       return `Published skill “${d}”`;
+    // Sharing notices carry their whole sentence, with names already cleaned.
+    case "collaborator_added":
+      return d || "Added a collaborator";
+    case "collaborator_removed":
+      return d || "Removed a collaborator";
+    case "project_shared":
+      return d || "Shared a project";
+    case "project_unshared":
+      return d || "A project stopped being shared";
+    case "share_drafted":
+      return d ? `An agent drafted: ${d}` : "An agent drafted a share";
   }
 }

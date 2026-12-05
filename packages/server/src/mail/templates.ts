@@ -173,3 +173,65 @@ export function deletedEmail(brand: Brand, to: string): Mail {
     after: [`If you did not do this, write to ${brand.supportEmail || "the person who runs this server"} straight away.`],
   });
 }
+
+/*
+ * Sharing notices. Names are cleaned by the caller. None of them ever carries page contents: they
+ * name people and projects, and link to the app.
+ */
+
+/** A request to become collaborators. With no account yet, the link creates one with this address. */
+export function collaboratorRequestEmail(brand: Brand, to: string, fromName: string, fromEmail: string, hasAccount: boolean): Mail {
+  const n = brand.productName;
+  const who = fromName && fromName !== fromEmail ? `${fromName} (${fromEmail})` : fromEmail;
+  const next = encodeURIComponent("/collaborators");
+  return render(brand, to, `${fromName || fromEmail} wants to share projects with you on ${n}`, "collaborator-request", {
+    preheader: `${who} asked to be your collaborator.`,
+    heading: `${fromName || fromEmail} wants to be your collaborator`,
+    paragraphs: [
+      `${who} asked to be your collaborator on ${n}. Collaborators can share their own projects with each other. Accepting shares nothing by itself.`,
+      hasAccount
+        ? `Sign in with this email address to accept or decline. The request works only for an account with this address.`
+        : `You do not have a ${n} account with this address yet. Create one with this email address, then accept or decline. The request works only for an account with this address.`,
+    ],
+    button: hasAccount ? { label: "Sign in to answer", url: `${brand.appUrl}/signin?next=${next}` } : { label: "Create an account", url: `${brand.appUrl}/signup?next=${next}` },
+    after: ["The request expires in 14 days.", "If you do not know this person, you can ignore this email: nothing happens unless you accept."],
+  });
+}
+
+/** Someone accepted the person's request: they are collaborators now. */
+export function collaboratorAcceptedEmail(brand: Brand, to: string, name: string): Mail {
+  return render(brand, to, `${name} is now your collaborator`, "collaborator-added", {
+    preheader: `${name} accepted your request.`,
+    heading: `${name} accepted your request`,
+    paragraphs: [`You and ${name} are collaborators on ${brand.productName}. Either of you can now share your own projects with the other. Nothing is shared yet.`],
+    button: { label: "Open Collaborators", url: `${brand.appUrl}/collaborators` },
+    after: ["You can remove a collaborator at any time. That stops sharing every project between you."],
+  });
+}
+
+/** Projects were shared with the person. Only their names. */
+export function sharedWithYouEmail(brand: Brand, to: string, ownerName: string, projectNames: string[]): Mail {
+  const list = projectNames.join(", ");
+  const one = projectNames.length === 1;
+  return render(brand, to, `${ownerName} shared ${list} with you`, "project-shared", {
+    preheader: `${ownerName} shared ${one ? "a project" : `${projectNames.length} projects`} with you.`,
+    heading: `${ownerName} shared ${one ? "a project" : "projects"} with you`,
+    paragraphs: [
+      `${ownerName} shared ${list} with you. ${one ? "It is" : "They are"} in your projects under Shared with me, and every agent you connect can read and write ${one ? "it" : "them"}.`,
+      "Keep anything just for you in your private notes. You can leave a shared project at any time.",
+    ],
+    button: { label: "Open your projects", url: `${brand.appUrl}/projects` },
+    after: [`If you did not expect this, remove ${ownerName} on the Collaborators page.`],
+  });
+}
+
+/** The person lost access to something, or a collaborator left: one plain notice. */
+export function accessEndedEmail(brand: Brand, to: string, subject: string, lines: string[]): Mail {
+  return render(brand, to, subject, "access-ended", {
+    preheader: lines[0] ?? subject,
+    heading: subject,
+    paragraphs: lines,
+    button: { label: "Open your projects", url: `${brand.appUrl}/projects` },
+    after: ["Nothing of yours was lost: your own pages and private notes stay yours."],
+  });
+}

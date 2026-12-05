@@ -246,6 +246,8 @@ export interface LayoutOptions {
   banner?: Html;
   /** Signed-in pages offer this when the server has an address for problem reports. */
   report?: boolean;
+  /** The server has sharing on: the nav shows Collaborators. */
+  sharing?: boolean;
 }
 
 export function layout(title: string, body: Html, opts: LayoutOptions = {}): Html {
@@ -254,7 +256,8 @@ export function layout(title: string, body: Html, opts: LayoutOptions = {}): Htm
     href === "/account" ? SETTINGS_PATHS.some((p) => here === p || here.startsWith(`${p}/`)) : here === href || here.startsWith(`${href}/`) || (href === "/projects" && here === "/search");
   const current = (href: string) => (isCurrent(href) ? raw(` aria-current="page"`) : "");
   const signedIn = !!opts.user;
-  const nav = signedIn ? html`<nav aria-label="Main">${NAV.map(([href, label]) => html`<a href="${href}"${current(href)}>${label}</a>`)}</nav>` : "";
+  const links = opts.sharing ? [...NAV.slice(0, 3), ["/collaborators", "Collaborators"] as const, ...NAV.slice(3)] : NAV;
+  const nav = signedIn ? html`<nav aria-label="Main">${links.map(([href, label]) => html`<a href="${href}"${current(href)}>${label}</a>`)}</nav>` : "";
   const end = signedIn
     ? html`<form class="bar-search" role="search" action="/search" method="get">
           ${icon("search")}<label class="sr" for="bar-q">Search all projects</label>
