@@ -97,6 +97,11 @@ export async function setDisplayName(db: Db, userId: string, name: string): Prom
   if (!name || [...name].length > 60 || hasHiddenChars(name)) {
     throw new AppError(422, "invalid_name", "Use 1 to 60 characters for your name, with no control or invisible characters.");
   }
+  // People have typed the address of the person they meant to invite here, and then every edit of
+  // theirs showed that person as its author. A name is never an email address.
+  if (/[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+/.test(name)) {
+    throw new AppError(422, "invalid_name", "That looks like an email address. Use your own name here; you add a collaborator by email on the next page.");
+  }
   await db.query("UPDATE users SET display_name = $2 WHERE id = $1", [userId, name]);
 }
 

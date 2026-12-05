@@ -94,8 +94,12 @@ describe("collaborators", () => {
     const page = await get("/collaborators", lee.cookie);
     expect(page.status).toBe(200);
     expect(page.text).toContain("What should collaborators call you?");
+    expect(page.text).toContain("your own name");
     const bad = await post("/account/name", { _csrf: csrfFrom(page.text), name: "Lee‮", next: "/collaborators" }, lee.cookie);
     expect(bad.status).toBe(422);
+    const email = await post("/account/name", { _csrf: csrfFrom(page.text), name: "sam@example.com", next: "/collaborators" }, lee.cookie);
+    expect(email.status).toBe(422);
+    expect(email.text).toContain("looks like an email address");
     const ok = await post("/account/name", { _csrf: csrfFrom(page.text), name: "Lee", next: "/collaborators" }, lee.cookie);
     expect(ok.location).toBe("/collaborators");
     expect((await get("/collaborators", lee.cookie)).text).toContain("Add a collaborator");
