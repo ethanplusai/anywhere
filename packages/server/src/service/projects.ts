@@ -3,6 +3,7 @@ import { newId, sha256Hex } from "../auth/crypto.js";
 import type { Layout } from "../content/layout.js";
 import { DEFAULT_LIMITS, type Limits } from "../config.js";
 import { assertTag, MAX_TAGS } from "../skills/bundle.js";
+import { nameOrEmail } from "../auth/users.js";
 import { AppError } from "./errors.js";
 import { describeSecrets, findSecrets } from "./secrets.js";
 import {
@@ -33,6 +34,36 @@ export interface Project {
   /** Skill tags it uses: Library skills with any of them load where the project is open. */
   skillTags: string[];
   updatedAt: string;
+  /**
+   * Who else is on the project, from the viewer's side; null when nobody. Absent when the server
+   * has sharing off, so nothing about sharing shows.
+   */
+  sharing?: Sharing | null;
+}
+
+/** The other person on a shared project, as the viewer sees it. */
+export interface Sharing {
+  /** The viewer's own role. */
+  role: "owner" | "member";
+  otherUserId: string;
+  otherName: string;
+}
+
+/** What a person may do with a project they asked for by slug. */
+export interface Access {
+  row: ProjectRow;
+  role: "owner" | "member";
+  /** The slug in the viewer's own list: a member's can differ from the owner's. */
+  viewerSlug: string;
+  sharing: Sharing | null;
+}
+
+/** A member whose private notes were saved when a shared project or its owner's account was deleted. */
+export interface RescuedMember {
+  memberId: string;
+  projectName: string;
+  /** Slug of the new project holding their notes, or null when they had none. */
+  rescued: string | null;
 }
 
 /** What can be set on a project after it is made, and on create besides name and slug. */
@@ -93,7 +124,7 @@ export interface SearchResult {
   snippet: string;
 }
 
-interface ProjectRow {
+export interface ProjectRow {
   id: string;
   user_id: string;
   slug: string;
@@ -146,6 +177,16 @@ const PAGE_COLS = `${PAGE_META_COLS}, content`;
 const MAX_NAME = 200;
 const MAX_DESCRIPTION = 1000;
 const PROJECT_COLS = "id, user_id, slug, name, description, group_name, status, repos, skill_tags, updated_at";
+/** The same columns from a query that calls projects "p". */
+const P_COLS = PROJECT_COLS.split(", ")
+  .map((c) => `p.${c}`)
+  .join(", ");
+/** Page count and who changed the project last, for the web list; `t` names the projects table. */
+const SUMMARY_COLS = (t: string) => `(SELECT count(*) FROM pages pg WHERE pg.project_id = ${t}.id AND pg.deleted_at IS NULL) AS pages,
+                (SELECT r.actor FROM revisions r JOIN pages pg ON pg.id = r.page_id
+                  WHERE pg.project_id = ${t}.id ORDER BY r.created_at DESC, r.version DESC LIMIT 1) AS last_actor`;
+/** SQL for a person's name as others see it: their display name, or their email. */
+const NAME_OF = (u: string) => `COALESCE(NULLIF(${u}.display_name, ''), ${u}.email)`;
 /** Bytes of each page read for get_project's first lines (audit D3). */
 const HEAD_BYTES = 1024;
 /** Characters of a page ts_headline looks at for a snippet (audit D4). */
@@ -291,23 +332,194 @@ function checkVersion(v: unknown): number {
   return v;
 }
 
-export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_LIMITS) {
+export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_LIMITS, options: { sharing?: boolean } = {}) {
+  const sharingOn = options.sharing === true;
   const quotaError = () =>
     new AppError(
       422,
       "quota_exceeded",
       `This account has reached its storage limit of ${mb(limits.maxBytesPerUser)} (pages plus their recent history). Delete pages or projects you no longer need, or make the page shorter.`,
     );
+  const notShared = () => new AppError(404, "not_shared", "This project is no longer shared with you.");
+  const sharingOff = () => new AppError(404, "not_found", "Not found.");
 
-  async function findProject(q: Db, userId: string, slug: string, lock = false): Promise<ProjectRow> {
+  /** A project as the viewer sees it: their slug, the owner's group only for the owner, and who else is on it. */
+  function show(r: ProjectRow, view: { slug?: string; role?: "owner" | "member"; sharing?: Sharing | null } = {}): Project {
+    const p = toProject(r);
+    if (view.slug) p.slug = view.slug;
+    if (view.role === "member") p.group = "";
+    if (sharingOn) p.sharing = view.sharing ?? null;
+    return p;
+  }
+  const present = (a: Access): Project => show(a.row, { slug: a.viewerSlug, role: a.role, sharing: a.sharing });
+
+  /**
+   * The one access rule: the owner, or a current member, and nobody else. Every lookup of a project
+   * by slug goes through here, and it reads the database each time, so an unshare holds on the next
+   * request. With sharing off, memberships are never read.
+   */
+  async function resolveProject(q: Db, viewerId: string, slug: string, opts: { lock?: boolean; ownerOnly?: boolean } = {}): Promise<Access> {
     // A slug that cannot exist is not looked up (audit D8); it is still a 404, as docs/api.md says.
     if (typeof slug !== "string" || !/^[a-z0-9-]{1,64}$/.test(slug)) throw notFoundProject(String(slug).slice(0, 80));
-    const rows = await q.query<ProjectRow>(
-      `SELECT ${PROJECT_COLS} FROM projects WHERE user_id = $1 AND slug = $2${lock ? " FOR UPDATE" : ""}`,
+    const lock = opts.lock ? " FOR UPDATE" : "";
+    const owned = await q.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE user_id = $1 AND slug = $2${lock}`, [viewerId, slug]);
+    if (owned[0]) {
+      const row = owned[0];
+      let sharing: Sharing | null = null;
+      if (sharingOn) {
+        const [m] = await q.query<{ user_id: string; name: string }>(
+          `SELECT m.user_id, ${NAME_OF("u")} AS name FROM project_members m JOIN users u ON u.id = m.user_id
+            WHERE m.project_id = $1 AND m.removed_at IS NULL ORDER BY m.added_at LIMIT 1`,
+          [row.id],
+        );
+        if (m) sharing = { role: "owner", otherUserId: m.user_id, otherName: m.name };
+      }
+      return { row, role: "owner", viewerSlug: row.slug, sharing };
+    }
+    if (!sharingOn) throw notFoundProject(slug);
+    const [membership] = await q.query<{ project_id: string; removed_at: Date | null }>(
+      "SELECT project_id, removed_at FROM project_members WHERE user_id = $1 AND slug = $2 ORDER BY (removed_at IS NULL) DESC LIMIT 1",
+      [viewerId, slug],
+    );
+    if (!membership) throw notFoundProject(slug);
+    if (membership.removed_at !== null) throw notShared();
+    const [row] = await q.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $1${lock}`, [membership.project_id]);
+    if (!row) throw notFoundProject(slug);
+    // Read again after the lock: an unshare that committed in between wins.
+    const [current] = await q.query<{ name: string }>(
+      `SELECT ${NAME_OF("u")} AS name FROM project_members m JOIN users u ON u.id = $4
+        WHERE m.project_id = $1 AND m.user_id = $2 AND m.slug = $3 AND m.removed_at IS NULL`,
+      [row.id, viewerId, slug, row.user_id],
+    );
+    if (!current) throw notShared();
+    if (opts.ownerOnly) throw new AppError(403, "owner_only", `Only ${current.name} can do that.`);
+    return { row, role: "member", viewerSlug: slug, sharing: { role: "member", otherUserId: row.user_id, otherName: current.name } };
+  }
+
+  /** Locks a person's row, so their project and member slugs are picked one at a time. */
+  async function lockUser(tx: Db, userId: string): Promise<void> {
+    await tx.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+  }
+
+  /** True when the slug is one of the person's own projects or a project shared with them now. */
+  async function slugInUse(tx: Db, userId: string, slug: string): Promise<boolean> {
+    const rows = await tx.query(
+      `SELECT 1 FROM projects WHERE user_id = $1 AND slug = $2
+       UNION ALL SELECT 1 FROM project_members WHERE user_id = $1 AND slug = $2 AND removed_at IS NULL`,
       [userId, slug],
     );
-    if (!rows[0]) throw notFoundProject(slug);
-    return rows[0];
+    return rows.length > 0;
+  }
+
+  /** The slug itself when the person has no project by it, otherwise `<slug>-2`, `<slug>-3` and so on. */
+  async function freeSlug(tx: Db, userId: string, base: string): Promise<string> {
+    if (!base) base = "project";
+    if (!(await slugInUse(tx, userId, base))) return base;
+    for (let n = 2; ; n++) {
+      const suffix = `-${n}`;
+      const slug = base.slice(0, 64 - suffix.length).replace(/-+$/, "") + suffix;
+      if (!(await slugInUse(tx, userId, slug))) return slug;
+    }
+  }
+
+  /**
+   * Moves one person's private notes on a project into a new project of their own, named after it,
+   * so nothing of theirs is lost when they lose access. Paths lose their `me/` prefix and the pages
+   * keep their history. Private notes are already counted in their own storage, so the total does
+   * not change. Returns the new slug, or null when they had no notes there.
+   */
+  async function rescueNotes(tx: Db, project: ProjectRow, userId: string): Promise<string | null> {
+    const [count] = await tx.query<{ n: string }>(
+      "SELECT count(*) AS n FROM pages WHERE project_id = $1 AND private_to = $2 AND deleted_at IS NULL",
+      [project.id, userId],
+    );
+    let slug: string | null = null;
+    if (Number(count?.n ?? 0) > 0) {
+      await lockUser(tx, userId);
+      const name = `${project.name.slice(0, MAX_NAME - 11).trim()} (my notes)`;
+      slug = await freeSlug(tx, userId, deriveSlug(name));
+      const id = newId();
+      await tx.query(
+        "INSERT INTO projects (id, user_id, slug, name, description, group_name, status, repos) VALUES ($1, $2, $3, $4, '', '', 'active', '[]'::jsonb)",
+        [id, userId, slug, name],
+      );
+      await tx.query(
+        `UPDATE pages SET project_id = $3, private_to = NULL,
+                path = CASE WHEN path LIKE 'me/%' THEN substr(path, 4) ELSE path END
+          WHERE project_id = $1 AND private_to = $2 AND deleted_at IS NULL`,
+        [project.id, userId, id],
+      );
+    }
+    // Deleted private notes leave only tombstones; they go, and whatever they held is given back.
+    const [gone] = await tx.query<{ bytes: string }>(
+      `SELECT COALESCE((SELECT sum(size) FROM pages WHERE project_id = $1 AND private_to = $2), 0)
+            + COALESCE((SELECT sum(r.size) FROM revisions r JOIN pages p ON p.id = r.page_id WHERE p.project_id = $1 AND p.private_to = $2), 0) AS bytes`,
+      [project.id, userId],
+    );
+    await tx.query("DELETE FROM pages WHERE project_id = $1 AND private_to = $2", [project.id, userId]);
+    await charge(tx, userId, -Number(gone?.bytes ?? 0));
+    return slug;
+  }
+
+  /** Ends one membership: records who did it, and saves the leaving person's private notes. */
+  async function endMembership(
+    tx: Db,
+    project: ProjectRow,
+    memberId: string,
+    kind: "unshared" | "left",
+    opts: { rescue?: boolean } = {},
+  ): Promise<string | null> {
+    await tx.query("UPDATE project_members SET removed_at = now() WHERE project_id = $1 AND user_id = $2 AND removed_at IS NULL", [project.id, memberId]);
+    const [actor, other] = kind === "unshared" ? [project.user_id, memberId] : [memberId, project.user_id];
+    await tx.query("INSERT INTO project_events (project_id, kind, user_id, other_user_id) VALUES ($1, $2, $3, $4)", [project.id, kind, actor, other]);
+    return opts.rescue === false ? null : rescueNotes(tx, project, memberId);
+  }
+
+  type Visible = ProjectRow & { view_slug: string; role: "owner" | "member"; other_id: string | null; other_name: string | null };
+
+  /**
+   * Every project the person can open, with sharing on: their own (with their member, if any) and
+   * those shared with them now (under their member slug). Newest first. `filter` is SQL on `p`
+   * whose parameters start at $2; `extra` adds columns.
+   */
+  async function visible<T = object>(userId: string, filter = "", params: unknown[] = [], extra = ""): Promise<(Visible & T)[]> {
+    const more = extra ? `, ${extra}` : "";
+    return db.query<Visible & T>(
+      `SELECT ${P_COLS}, p.slug AS view_slug, 'owner' AS role, m.user_id AS other_id, ${NAME_OF("u")} AS other_name${more}
+         FROM projects p
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.removed_at IS NULL
+         LEFT JOIN users u ON u.id = m.user_id
+        WHERE p.user_id = $1 ${filter}
+       UNION ALL
+       SELECT ${P_COLS}, m.slug AS view_slug, 'member' AS role, p.user_id AS other_id, ${NAME_OF("u")} AS other_name${more}
+         FROM project_members m
+         JOIN projects p ON p.id = m.project_id
+         JOIN users u ON u.id = p.user_id
+        WHERE m.user_id = $1 AND m.removed_at IS NULL ${filter}
+       ORDER BY updated_at DESC, view_slug`,
+      [userId, ...params],
+    );
+  }
+  const viewOf = (r: Visible): Project =>
+    show(r, {
+      slug: r.view_slug,
+      role: r.role,
+      sharing: r.other_id ? { role: r.role, otherUserId: r.other_id, otherName: r.other_name ?? "" } : null,
+    });
+
+  /** Rescues every current member's notes on a project about to be deleted. */
+  async function rescueMembers(tx: Db, project: ProjectRow): Promise<RescuedMember[]> {
+    if (!sharingOn) return [];
+    const members = await tx.query<{ user_id: string }>(
+      "SELECT user_id FROM project_members WHERE project_id = $1 AND removed_at IS NULL ORDER BY user_id",
+      [project.id],
+    );
+    const out: RescuedMember[] = [];
+    for (const m of members) {
+      await tx.query("UPDATE project_members SET removed_at = now() WHERE project_id = $1 AND user_id = $2", [project.id, m.user_id]);
+      out.push({ memberId: m.user_id, projectName: project.name, rescued: await rescueNotes(tx, project, m.user_id) });
+    }
+    return out;
   }
 
   async function findPageRow(q: Db, projectId: string, path: string): Promise<PageRow | undefined> {
@@ -427,7 +639,9 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     if (!missing.length) return;
     try {
       await db.transaction(async (tx) => {
-        const locked = await findProject(tx, project.user_id, project.slug, true);
+        // Access was checked by the caller; this only locks the same project by id.
+        const [locked] = await tx.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $1 FOR UPDATE`, [project.id]);
+        if (!locked) return;
         for (const path of missing) {
           if (await findPageRow(tx, locked.id, path)) continue;
           await writeVersion(tx, locked, undefined, path, Buffer.from(layout.templates[path], "utf8"), "write", "anywhere");
@@ -446,17 +660,19 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         if (!repo) {
           throw new AppError(422, "invalid_body", "repo must be a repository address, such as github.com/owner/name or a git remote URL.");
         }
+        if (sharingOn) return (await visible(userId, "AND p.repos @> $2::jsonb", [JSON.stringify([repo])])).map(viewOf);
         const rows = await db.query<ProjectRow>(
           `SELECT ${PROJECT_COLS} FROM projects WHERE user_id = $1 AND repos @> $2::jsonb ORDER BY updated_at DESC, slug`,
           [userId, JSON.stringify([repo])],
         );
-        return rows.map(toProject);
+        return rows.map((r) => show(r));
       }
+      if (sharingOn) return (await visible(userId)).map(viewOf);
       const rows = await db.query<ProjectRow>(
         `SELECT ${PROJECT_COLS} FROM projects WHERE user_id = $1 ORDER BY updated_at DESC, slug`,
         [userId],
       );
-      return rows.map(toProject);
+      return rows.map((r) => show(r));
     },
 
     /** Changes a project's name, description, group, status or repos; its pages are untouched. */
@@ -467,7 +683,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         throw new AppError(422, "invalid_body", "Give at least one of name, description, group, status, repos or skillTags.");
       }
       return db.transaction(async (tx) => {
-        const row = await findProject(tx, userId, slug, true);
+        const access = await resolveProject(tx, userId, slug, { lock: true, ownerOnly: true });
+        const row = access.row;
         const json = (c: string) => c === "repos" || c === "skill_tags";
         const values = cols.map((c) => (json(c) ? JSON.stringify(set[c]) : set[c]));
         const assignments = cols.map((c, i) => `${c} = $${i + 2}${json(c) ? "::jsonb" : ""}`).join(", ");
@@ -475,7 +692,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
           `UPDATE projects SET ${assignments}, updated_at = now() WHERE id = $1 RETURNING ${PROJECT_COLS}`,
           [row.id, ...values],
         );
-        return toProject(fresh!);
+        return present({ ...access, row: fresh! });
       });
     },
 
@@ -511,6 +728,11 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         if (Number(count?.n ?? 0) >= limits.maxProjectsPerUser) {
           throw new AppError(422, "quota_exceeded", `An account can have at most ${limits.maxProjectsPerUser} projects. Delete one you no longer need first.`);
         }
+        // A slug the person already uses for a project shared with them is taken too.
+        if (sharingOn) {
+          const held = await tx.query("SELECT 1 FROM project_members WHERE user_id = $1 AND slug = $2 AND removed_at IS NULL", [userId, slug]);
+          if (held[0]) throw new AppError(409, "slug_taken", `You already have a project with the slug "${slug}".`);
+        }
         const rows = await tx.query<ProjectRow>(
           `INSERT INTO projects (id, user_id, slug, name, description, group_name, status, repos)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
@@ -524,17 +746,18 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
           pages.push(await writeVersion(tx, row, undefined, path, Buffer.from(layout.templates[path], "utf8"), "write", actor));
         }
         const [fresh] = await tx.query<ProjectRow>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $1`, [row.id]);
-        return { project: toProject(fresh!), pages };
+        return { project: show(fresh!), pages };
       });
     },
 
     async getProject(userId: string, slug: string): Promise<{ project: Project; pages: PageMeta[] }> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       const rows = await db.query<PageRow>(
         `SELECT ${PAGE_META_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL ORDER BY path`,
         [project.id],
       );
-      return { project: toProject(project), pages: rows.map(toMeta) };
+      return { project: present(access), pages: rows.map(toMeta) };
     },
 
     /**
@@ -545,7 +768,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       userId: string,
       slug: string,
     ): Promise<{ project: Project; pages: PageSummary[]; overview: Page | null }> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       await fillStandardPages(project);
       const rows = await db.query<PageRow & { head: Buffer }>(
         `SELECT ${PAGE_META_COLS}, substring(content from 1 for ${HEAD_BYTES}) AS head
@@ -554,7 +778,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       );
       const overviewRow = await findPageRow(db, project.id, "overview.md");
       return {
-        project: toProject(project),
+        project: present(access),
         // A cut multi-byte character decodes as U+FFFD; first lines are at most 200 characters anyway.
         pages: rows.map((r) => ({ ...toMeta(r), firstLine: firstNonEmptyLine(r.head.toString("utf8").replace(/\uFFFD+$/, "")) })),
         overview: live(overviewRow) ? toPage(overviewRow) : null,
@@ -563,7 +787,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
     async getPage(userId: string, slug: string, path: string): Promise<Page> {
       assertPath(path);
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       const row = await findPageRow(db, project.id, path);
       if (!live(row)) throw notFoundPage(slug, path);
       return toPage(row);
@@ -571,12 +796,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
     /** Count and total size of a project's live pages, checked before an export starts. */
     async exportSize(userId: string, slug: string): Promise<{ project: Project; pages: number; bytes: number }> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       const [row] = await db.query<{ n: string; bytes: string }>(
         "SELECT count(*) AS n, COALESCE(sum(size), 0) AS bytes FROM pages WHERE project_id = $1 AND deleted_at IS NULL",
         [project.id],
       );
-      return { project: toProject(project), pages: Number(row?.n ?? 0), bytes: Number(row?.bytes ?? 0) };
+      return { project: present(access), pages: Number(row?.n ?? 0), bytes: Number(row?.bytes ?? 0) };
     },
 
     /**
@@ -585,7 +811,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
      * land on either side of it.
      */
     async *iteratePages(userId: string, slug: string, batch = EXPORT_BATCH): AsyncGenerator<Page> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       let after = "";
       for (;;) {
         const rows = await db.query<PageRow>(
@@ -603,7 +830,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const bytes = checkContent(content);
       const base = checkVersion(baseVersion);
       return db.transaction(async (tx) => {
-        const project = await findProject(tx, userId, slug, true);
+        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
         const row = await findPageRow(tx, project.id, path);
         if (base === 0) {
           if (live(row)) throw conflict(path, toPage(row));
@@ -621,7 +848,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       assertPath(path);
       checkContent(content);
       return db.transaction(async (tx) => {
-        const project = await findProject(tx, userId, slug, true);
+        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
         const row = await findPageRow(tx, project.id, path);
         if (!live(row)) throw notFoundPage(slug, path);
         const sep = row.content.length === 0 || row.content[row.content.length - 1] === 0x0a ? "" : "\n";
@@ -637,7 +864,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       assertPath(path);
       const base = checkVersion(baseVersion);
       await db.transaction(async (tx) => {
-        const project = await findProject(tx, userId, slug, true);
+        const project = (await resolveProject(tx, userId, slug, { lock: true })).row;
         // After the project lookup, so someone else's slug is a 404 whatever the path.
         if (isStandardPage(path)) {
           throw new AppError(422, "standard_page", `"${path}" is a standard page and cannot be deleted. It can be emptied.`);
@@ -663,10 +890,15 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       });
     },
 
-    /** Deletes a project with all its pages and history (audit D5). Callers re-authenticate first. */
-    async deleteProject(userId: string, slug: string): Promise<void> {
-      await db.transaction(async (tx) => {
-        const project = await findProject(tx, userId, slug, true);
+    /**
+     * Deletes a project with all its pages and history (audit D5). Callers re-authenticate first.
+     * Only the owner can. A member's private notes on it are saved for them first; the members
+     * affected are returned, so they can be told.
+     */
+    async deleteProject(userId: string, slug: string): Promise<RescuedMember[]> {
+      return db.transaction(async (tx) => {
+        const project = (await resolveProject(tx, userId, slug, { lock: true, ownerOnly: true })).row;
+        const rescued = await rescueMembers(tx, project);
         const [sizes] = await tx.query<{ bytes: string }>(
           `SELECT COALESCE((SELECT sum(size) FROM pages WHERE project_id = $1), 0)
                 + COALESCE((SELECT sum(r.size) FROM revisions r JOIN pages p ON p.id = r.page_id WHERE p.project_id = $1), 0) AS bytes`,
@@ -674,25 +906,28 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         );
         await tx.query("DELETE FROM projects WHERE id = $1", [project.id]);
         await charge(tx, userId, -Number(sizes?.bytes ?? 0));
+        return rescued;
       });
     },
 
     /** Projects for the web list: page counts and who changed each one last. */
     async listProjectSummaries(userId: string): Promise<ProjectSummary[]> {
+      if (sharingOn) {
+        const rows = await visible<{ pages: string; last_actor: string | null }>(userId, "", [], SUMMARY_COLS("p"));
+        return rows.map((r) => ({ ...viewOf(r), pages: Number(r.pages), lastActor: r.last_actor }));
+      }
       const rows = await db.query<ProjectRow & { pages: string; last_actor: string | null }>(
-        `SELECT ${PROJECT_COLS},
-                (SELECT count(*) FROM pages p WHERE p.project_id = projects.id AND p.deleted_at IS NULL) AS pages,
-                (SELECT r.actor FROM revisions r JOIN pages p ON p.id = r.page_id
-                  WHERE p.project_id = projects.id ORDER BY r.created_at DESC, r.version DESC LIMIT 1) AS last_actor
+        `SELECT ${PROJECT_COLS}, ${SUMMARY_COLS("projects")}
            FROM projects WHERE user_id = $1 ORDER BY updated_at DESC, slug`,
         [userId],
       );
-      return rows.map((r) => ({ ...toProject(r), pages: Number(r.pages), lastActor: r.last_actor }));
+      return rows.map((r) => ({ ...show(r), pages: Number(r.pages), lastActor: r.last_actor }));
     },
 
     /** Live pages of a project with who changed each one last, for the web sidebar and index. */
     async getProjectPages(userId: string, slug: string): Promise<{ project: Project; pages: (PageMeta & { lastActor: string | null })[] }> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       await fillStandardPages(project);
       const rows = await db.query<PageRow & { last_actor: string | null }>(
         `SELECT ${PAGE_META_COLS},
@@ -700,13 +935,14 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
            FROM pages WHERE project_id = $1 AND deleted_at IS NULL ORDER BY path`,
         [project.id],
       );
-      return { project: toProject(project), pages: rows.map((r) => ({ ...toMeta(r), lastActor: r.last_actor })) };
+      return { project: present(access), pages: rows.map((r) => ({ ...toMeta(r), lastActor: r.last_actor })) };
     },
 
     /** The kept versions of one page, newest first. */
     async listRevisions(userId: string, slug: string, path: string): Promise<Revision[]> {
       assertPath(path);
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       const row = await findPageRow(db, project.id, path);
       if (!row) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
@@ -731,7 +967,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       version: number,
     ): Promise<{ revision: Revision & { content: string }; previous: string | null; current: number | null }> {
       assertPath(path);
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       const row = await findPageRow(db, project.id, path);
       if (!row || !Number.isSafeInteger(version)) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; content: Buffer | null; size: number | null; via: string; actor: string | null; deleted: boolean; created_at: Date }>(
@@ -763,7 +1000,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
      * in a long time. Formatting it into a short briefing is the caller's job.
      */
     async resume(userId: string, slug: string, staleDays = 90): Promise<Briefing> {
-      const project = await findProject(db, userId, slug);
+      const access = await resolveProject(db, userId, slug);
+      const project = access.row;
       await fillStandardPages(project);
       const rows = await db.query<PageRow>(
         `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND deleted_at IS NULL AND path = ANY($2::text[])`,
@@ -785,7 +1023,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         [project.id, staleDays],
       );
       return {
-        project: toProject(project),
+        project: present(access),
         pages,
         recent: recent.map((r) => ({
           path: r.path,
@@ -801,12 +1039,19 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
     /** The latest changes across all of a person's projects, newest first. */
     async recentActivity(userId: string, limit = 20): Promise<Activity[]> {
-      const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
-        `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, r.actor, r.deleted, r.created_at,
+      const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, r.actor, r.deleted, r.created_at,
                 (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
           WHERE pr.user_id = $1
-          ORDER BY r.created_at DESC, r.version DESC LIMIT $2`,
+          ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
+      const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via, r.actor,
+                r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
+           FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
+           LEFT JOIN project_members m ON m.project_id = pr.id AND m.user_id = $1 AND m.removed_at IS NULL
+          WHERE pr.user_id = $1 OR m.user_id IS NOT NULL
+          ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
+      const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
+        sharingOn ? sharedSql : ownSql,
         [userId, Math.min(Math.max(1, limit), 100)],
       );
       return rows.map((r) => ({
@@ -834,9 +1079,134 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       if (typeof query !== "string" || query.length > limits.maxSearchQuery) {
         throw new AppError(422, "invalid_body", `Search queries are limited to ${limits.maxSearchQuery} characters.`);
       }
-      if (slug !== undefined) await findProject(db, userId, slug);
+      if (slug !== undefined) {
+        const access = await resolveProject(db, userId, slug);
+        if (!query.trim()) return [];
+        return db.query<SearchResult>(searchSql(true), [access.row.id, query, access.viewerSlug]);
+      }
       if (!query.trim()) return [];
-      return db.query<SearchResult>(searchSql(slug !== undefined), slug !== undefined ? [userId, query, slug] : [userId, query]);
+      return db.query<SearchResult>(searchSql(false, sharingOn), [userId, query]);
+    },
+
+    /**
+     * Shares the owner's projects with one collaborator, all or none. Each project can have one
+     * member for now. The member gets the project under its own slug, or `<slug>-2` and so on when
+     * they already use that slug.
+     */
+    async shareProjects(ownerId: string, slugs: string[], collaboratorId: string): Promise<Project[]> {
+      if (!sharingOn) throw sharingOff();
+      if (!Array.isArray(slugs) || !slugs.length || slugs.length > limits.maxProjectsPerUser || slugs.some((x) => typeof x !== "string")) {
+        throw new AppError(422, "invalid_body", "Choose at least one project to share.");
+      }
+      const notCollaborator = () =>
+        new AppError(403, "not_collaborator", "You can share projects only with your collaborators. Add them on the Collaborators page first.");
+      if (typeof collaboratorId !== "string" || collaboratorId === ownerId) throw notCollaborator();
+      return db.transaction(async (tx) => {
+        // Checked inside the transaction, so a collaborator removed a moment ago is not shared with.
+        const [x, y] = ownerId < collaboratorId ? [ownerId, collaboratorId] : [collaboratorId, ownerId];
+        const pair = await tx.query("SELECT 1 FROM collaborators WHERE user_a = $1 AND user_b = $2", [x, y]);
+        if (!pair[0]) throw notCollaborator();
+        const otherName = await nameOrEmail(tx, collaboratorId);
+        const chosen: Access[] = [];
+        for (const slug of [...new Set(slugs)]) {
+          const access = await resolveProject(tx, ownerId, slug, { lock: true, ownerOnly: true });
+          if (access.sharing && access.sharing.otherUserId !== collaboratorId) {
+            throw new AppError(409, "already_shared", "A project can be shared with one person for now.", { project: access.viewerSlug });
+          }
+          chosen.push(access);
+        }
+        // Projects first, then the member: the same order unshare and rescue take their locks in.
+        await lockUser(tx, collaboratorId);
+        const out: Project[] = [];
+        const sharing: Sharing = { role: "owner", otherUserId: collaboratorId, otherName };
+        for (const access of chosen) {
+          if (!access.sharing) {
+            const memberSlug = await freeSlug(tx, collaboratorId, access.row.slug);
+            await tx.query(
+              `INSERT INTO project_members (project_id, user_id, slug) VALUES ($1, $2, $3)
+               ON CONFLICT (project_id, user_id) DO UPDATE SET slug = EXCLUDED.slug, added_at = now(), removed_at = NULL`,
+              [access.row.id, collaboratorId, memberSlug],
+            );
+            await tx.query("INSERT INTO project_events (project_id, kind, user_id, other_user_id) VALUES ($1, 'shared', $2, $3)", [
+              access.row.id,
+              ownerId,
+              collaboratorId,
+            ]);
+          }
+          out.push(show(access.row, { sharing }));
+        }
+        return out;
+      });
+    },
+
+    /** The owner stops sharing a project. The member's private notes on it are saved for them. */
+    async unshare(ownerId: string, slug: string): Promise<{ memberId: string; rescued: string | null }> {
+      if (!sharingOn) throw sharingOff();
+      return db.transaction(async (tx) => {
+        const access = await resolveProject(tx, ownerId, slug, { lock: true, ownerOnly: true });
+        if (!access.sharing) throw new AppError(404, "not_found", `"${access.viewerSlug}" is not shared with anyone.`);
+        const memberId = access.sharing.otherUserId;
+        return { memberId, rescued: await endMembership(tx, access.row, memberId, "unshared") };
+      });
+    },
+
+    /** A member leaves a shared project. Their private notes on it are saved for them. */
+    async leave(memberId: string, slug: string): Promise<{ ownerId: string; rescued: string | null }> {
+      if (!sharingOn) throw sharingOff();
+      return db.transaction(async (tx) => {
+        const access = await resolveProject(tx, memberId, slug, { lock: true });
+        if (access.role === "owner") throw new AppError(422, "invalid_request", "This is your own project. Unshare it instead.");
+        return { ownerId: access.row.user_id, rescued: await endMembership(tx, access.row, memberId, "left") };
+      });
+    },
+
+    /**
+     * Ends every share between two people, in both directions, before they stop being collaborators.
+     * `a` is the person doing it. Each project is returned with its owner's slug.
+     */
+    async unshareAllBetween(a: string, b: string): Promise<{ slug: string; name: string; ownerId: string }[]> {
+      if (!sharingOn) return [];
+      return db.transaction(async (tx) => {
+        const rows = await tx.query<ProjectRow & { member_id: string }>(
+          `SELECT ${P_COLS}, m.user_id AS member_id FROM project_members m JOIN projects p ON p.id = m.project_id
+            WHERE m.removed_at IS NULL AND ((p.user_id = $1 AND m.user_id = $2) OR (p.user_id = $2 AND m.user_id = $1))
+            ORDER BY p.id FOR UPDATE OF p`,
+          [a, b],
+        );
+        const out: { slug: string; name: string; ownerId: string }[] = [];
+        for (const r of rows) {
+          await endMembership(tx, r, r.member_id, r.user_id === a ? "unshared" : "left");
+          out.push({ slug: r.slug, name: r.name, ownerId: r.user_id });
+        }
+        return out;
+      });
+    },
+
+    /**
+     * Called before an account is deleted. Members of the person's shared projects keep their private
+     * notes, moved into projects of their own; they are returned so they can be told. Projects the
+     * person was a member of record that they left.
+     */
+    async prepareAccountDeletion(userId: string): Promise<RescuedMember[]> {
+      if (!sharingOn) return [];
+      return db.transaction(async (tx) => {
+        const owned = await tx.query<ProjectRow>(
+          `SELECT ${P_COLS} FROM projects p
+            WHERE p.user_id = $1 AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.removed_at IS NULL)
+            ORDER BY p.id FOR UPDATE OF p`,
+          [userId],
+        );
+        const out: RescuedMember[] = [];
+        for (const project of owned) out.push(...(await rescueMembers(tx, project)));
+        const joined = await tx.query<ProjectRow>(
+          `SELECT ${P_COLS} FROM project_members m JOIN projects p ON p.id = m.project_id
+            WHERE m.user_id = $1 AND m.removed_at IS NULL ORDER BY p.id FOR UPDATE OF p`,
+          [userId],
+        );
+        // Their own private notes go with the account.
+        for (const project of joined) await endMembership(tx, project, userId, "left", { rescue: false });
+        return out;
+      });
     },
   };
 }
@@ -848,16 +1218,22 @@ export type Service = ReturnType<typeof createService>;
  * flattened, so ts_headline cannot run over every match. Snippets come from a prefix of the page
  * (audit D4).
  */
-export function searchSql(withProject: boolean): string {
+export function searchSql(withProject: boolean, sharing = false): string {
+  // In one project ($1 its id, $3 the viewer's slug for it, access already checked); across the
+  // person's own projects ($1 their id), plus those shared with them now when sharing is on.
+  const project = withProject ? "$3::text" : sharing ? "CASE WHEN pr.user_id = $1 THEN pr.slug ELSE pm.slug END" : "pr.slug";
+  const members = !withProject && sharing ? "LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = $1 AND pm.removed_at IS NULL" : "";
+  const where = withProject ? "pr.id = $1" : sharing ? "(pr.user_id = $1 OR pm.user_id IS NOT NULL)" : "pr.user_id = $1";
   return `SELECT m.project, m.path, m.version,
                  ts_headline('english', left(p.search_text, ${SNIPPET_SOURCE_CHARS}), q,
                              'MaxFragments=2, MaxWords=25, MinWords=8, StartSel=**, StopSel=**') AS snippet
-            FROM (SELECT p.id, pr.slug AS project, p.path, p.version, ts_rank(p.search, q) AS rank
+            FROM (SELECT p.id, ${project} AS project, p.path, p.version, ts_rank(p.search, q) AS rank
                     FROM pages p
                     JOIN projects pr ON pr.id = p.project_id
+                    ${members}
                     CROSS JOIN websearch_to_tsquery('english', $2) AS q
-                   WHERE pr.user_id = $1 AND p.deleted_at IS NULL AND p.search @@ q ${withProject ? "AND pr.slug = $3" : ""}
-                   ORDER BY rank DESC, pr.slug, p.path
+                   WHERE ${where} AND p.deleted_at IS NULL AND p.search @@ q
+                   ORDER BY rank DESC, project, p.path
                    LIMIT 20) m
             JOIN pages p ON p.id = m.id
            CROSS JOIN websearch_to_tsquery('english', $2) AS q

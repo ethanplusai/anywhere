@@ -59,7 +59,7 @@ export function createApp(options: AppOptions) {
     db: options.db,
     config: options.config,
     layout,
-    service: createService(options.db, layout, options.config.limits),
+    service: createService(options.db, layout, options.config.limits, { sharing: options.config.sharing }),
     skills: createSkillService(options.db, options.config.limits),
     instructions: createInstructionsService(options.db, options.config.limits),
     collaborators: createCollaboratorsService(options.db),

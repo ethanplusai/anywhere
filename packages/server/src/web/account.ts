@@ -333,6 +333,8 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     }
     const stale = requireRecent(c, deps, "/account#delete");
     if (stale) return stale;
+    // Members of this person's shared projects keep their private notes, moved into projects of their own.
+    await service.prepareAccountDeletion(user.id);
     await deleteUser(db, user.id);
     await sendQuietly(deps, deletedEmail(deps.brand, user.email));
     clearSessionCookie(c, config);
