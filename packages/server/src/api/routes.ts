@@ -4,9 +4,18 @@ import { mcpUrl, type Deps, type Env } from "../deps.js";
 import { exportResponse } from "../export/zip.js";
 import { errorResponse, readJsonObject } from "../http.js";
 import { AppError } from "../service/errors.js";
+import type { WriteOptions } from "../service/projects.js";
 import { SKILL_LIMITS, type SkillFileInput } from "../skills/bundle.js";
 
 /** The page path after `/projects/:slug/pages/`, exactly as sent (no decoding, per docs/api.md). */
+/**
+ * Who a page write is for, passed straight to the service: on a server with sharing on it is
+ * required on a shared project; on one without it, any value is refused there.
+ */
+function writeFor(value: unknown, given: boolean): WriteOptions | undefined {
+  return given ? { for: value as NonNullable<WriteOptions["for"]> } : undefined;
+}
+
 function pagePath(c: Context, suffix = ""): string {
   const m = /\/projects\/[^/]+\/pages\/(.*)$/.exec(c.req.path);
   let path = m?.[1] ?? "";
@@ -141,7 +150,7 @@ export function apiRoutes(deps: Deps): Hono<Env> {
     const body = await readJsonObject(c);
     if (typeof body.content !== "string") throw new AppError(422, "invalid_body", "content must be a string.");
     if (body.baseVersion === undefined) throw new AppError(422, "invalid_body", "baseVersion is required (0 to create).");
-    const page = await service.putPage(c.get("userId"), c.req.param("slug"), pagePath(c), body.content, body.baseVersion, c.get("actor"));
+    const page = await service.putPage(c.get("userId"), c.req.param("slug"), pagePath(c), body.content, body.baseVersion, c.get("actor"), writeFor(body.for, "for" in body));
     return c.json({ page });
   });
 
@@ -149,7 +158,7 @@ export function apiRoutes(deps: Deps): Hono<Env> {
     if (!c.req.path.endsWith("/append")) throw new AppError(404, "not_found", "No such endpoint.");
     const body = await readJsonObject(c);
     if (typeof body.content !== "string") throw new AppError(422, "invalid_body", "content must be a string.");
-    const page = await service.appendPage(c.get("userId"), c.req.param("slug"), pagePath(c, "/append"), body.content, c.get("actor"));
+    const page = await service.appendPage(c.get("userId"), c.req.param("slug"), pagePath(c, "/append"), body.content, c.get("actor"), writeFor(body.for, "for" in body));
     return c.json({ page });
   });
 
@@ -158,7 +167,8 @@ export function apiRoutes(deps: Deps): Hono<Env> {
     if (raw === undefined || !/^\d+$/.test(raw)) {
       throw new AppError(422, "invalid_body", "baseVersion is required as a query parameter, e.g. ?baseVersion=3.");
     }
-    await service.deletePage(c.get("userId"), c.req.param("slug"), pagePath(c), Number(raw), c.get("actor"));
+    const audience = c.req.query("for");
+    await service.deletePage(c.get("userId"), c.req.param("slug"), pagePath(c), Number(raw), c.get("actor"), writeFor(audience, audience !== undefined));
     return c.json({ deleted: true });
   });
 

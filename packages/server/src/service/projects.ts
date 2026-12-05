@@ -1009,6 +1009,11 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       return { project: present(access), pages: rows.map(meta) };
     },
 
+    /** A project as the viewer sees it (their slug, and who else is on it), without its pages. */
+    async viewProject(userId: string, slug: string): Promise<Project> {
+      return present(await resolveProject(db, userId, slug));
+    },
+
     /**
      * For the get_project tool: each page's first non-empty line plus overview.md in full. Only the
      * first kilobyte of each page is read, so memory stays bounded however big the project is (audit D3).

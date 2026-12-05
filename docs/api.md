@@ -47,9 +47,9 @@ Maximum page size 256 KiB.
 | `PATCH /projects/:slug` | any of `{ name, description, group, status, repos, skillTags }` | `{ project: Project }` | 404, 422 |
 | `GET /projects/:slug` | | `{ project: Project, pages: PageMeta[] }` | 404 |
 | `GET /projects/:slug/pages/*path` | | `{ page: Page }` | 404 |
-| `PUT /projects/:slug/pages/*path` | `{ content, baseVersion }` | `{ page: PageMeta }` | 409 `version_conflict`, 422 |
-| `POST /projects/:slug/pages/*path/append` | `{ content }` | `{ page: PageMeta }` | 404, 422 |
-| `DELETE /projects/:slug/pages/*path?baseVersion=N` | | `{ deleted: true }` | 409 `version_conflict`, 422 `standard_page` |
+| `PUT /projects/:slug/pages/*path` | `{ content, baseVersion, for? }` | `{ page: PageMeta }` | 409 `version_conflict`, 422 |
+| `POST /projects/:slug/pages/*path/append` | `{ content, for? }` | `{ page: PageMeta }` | 404, 422 |
+| `DELETE /projects/:slug/pages/*path?baseVersion=N&for=` | | `{ deleted: true }` | 409 `version_conflict`, 422 `standard_page` |
 | `GET /projects/:slug/export` | | `application/zip` of all pages | 404, 422 `too_large` |
 | `DELETE /projects/:slug?confirm=<slug>` | | `{ deleted: true }` | 404, 422 `invalid_body` |
 
@@ -83,22 +83,42 @@ the page's current version. On mismatch the server changes nothing and answers:
 ```json
 {
   "error": { "code": "version_conflict", "message": "..." },
-  "current": { "path": "...", "version": 7, "sha256": "...", "size": 123, "updatedAt": "...", "content": "..." }
+  "current": { "path": "...", "version": 7, "sha256": "...", "size": 123, "updatedAt": "...", "content": "...", "person": "Sam", "actor": "app:ChatGPT" }
 }
 ```
 
-`current` is `null` when the page was deleted on the server.
+`current` is `null` when the page was deleted on the server. `person` is who wrote the current
+version (their display name, or their email) and `actor` the agent they wrote it with (`web`,
+`app:<name>` or `token:<name>`, or `null`).
 
 A `PUT` whose content is byte-identical to the current content succeeds without bumping the version.
 
 `append` adds a newline if the page does not end with one, then the content, and bumps the version.
 It never conflicts.
 
+### Shared projects (optional)
+
+A server run with `ANYWHERE_SHARING=on` lets a person share a project with one other person. On
+such a server, each page write says who it is for with `for`: in the JSON body of `PUT` and
+`POST .../append`, and as a query parameter on `DELETE`.
+
+- `for: "shared"` writes the page everyone on the project sees. A path starting with `me/` is
+  refused (`422 invalid_path`).
+- `for: "me"` writes the caller's private note at `me/<path>`, which only they can see. The
+  returned `PageMeta` has that path and `private: true`.
+- On a shared project `for` is required. Without it nothing is written and the answer is
+  `422 choose_audience`, whose message names the other person. On a project that is not shared it
+  may be left out: a `me/` path is then a private note and any other path is shared.
+
+On a server without sharing, `for` does not exist: a request that sends it is refused with
+`422 invalid_body`.
+
 ## Status codes
 
 `401` missing or bad token. `404` unknown project or page (also used for another user's project).
 `409` as above. `422` validation, with `code` one of `invalid_path`, `invalid_slug`, `too_large`,
-`standard_page`, `invalid_body`, `quota_exceeded`, `contains_secret`. `429` rate limited, with `Retry-After`; also sent
+`standard_page`, `invalid_body`, `quota_exceeded`, `contains_secret`, and with sharing on
+`choose_audience`. `429` rate limited, with `Retry-After`; also sent
 after repeated failed authentication from one address, and when a user has too many requests in
 flight at once (`Retry-After: 1`).
 
@@ -242,7 +262,11 @@ delete the `.remote.md`, run `anywr push`.
   that exists, it returns a conflict; it never overwrites.
 - A conflict is a tool result with `isError: true` whose text states plainly that the page changed,
   gives the current version and full current content, and says: merge your change into this content
-  and call `write_page` again with `base_version` set to that version.
+  and call `write_page` again with `base_version` set to that version. With sharing on it also names
+  who changed it and with which agent ("Sam via ChatGPT changed plan.md since you read it").
+- With sharing on, `write_page`, `append_to_page`, `delete_page` and `restore_page` take `for`
+  (`"shared"` or `"me"`), required on a shared project, and `propose_share` drafts a share that the
+  person approves in the browser. With sharing off, these do not exist.
 - `create_project` takes `name`, optional `slug`, optional `description`, and surfaces `slug_taken`.
 - `get_project`, `read_page` and the write tools take a project slug. Agents resolve a name with
   `list_projects`.

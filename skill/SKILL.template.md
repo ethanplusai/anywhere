@@ -246,6 +246,29 @@ the full current content. Do not retry with the same text. Read what is there, m
 into it (keep what the other agent added, replace what yours supersedes), and call `write_page`
 again with `base_version` set to that current version. Repeat if it changes again.
 
+## Shared projects
+
+Some Anywhere servers let a person share a project with one other person. If a project is shared,
+`list_projects` and `get_project` label it "shared with <name>" (the person's own) or "shared by
+<name>" (someone else's), and pages under `me/` are private notes labelled "only you". If no
+project says so, none of this applies.
+
+- **Say who every write is for.** On a shared project, `write_page`, `append_to_page`,
+  `delete_page` and `restore_page` need `for: "shared"` (the other person and their agents see it)
+  or `for: "me"` (the person's private notes). Without it nothing is written, and the reply says so.
+- **What goes where.** Shared pages hold the work: decisions, plans and facts about it. Private
+  notes hold what is not for the other person: opinions about people, money, health, anything
+  personal or said in confidence. When unsure, write to `me` or ask.
+- **Record what happened in `log.md`** with `append_to_page`, which never conflicts. Rewrite a
+  shared page only when what it says has changed. On a conflict the reply names who changed the
+  page and with which agent: merge into their text, do not replace it. `restore_page` puts an
+  earlier version back.
+- **Catching up.** `resume` starts with what the other person changed since you last looked. A
+  new member's agent explains the project from its pages.
+- **You cannot share.** No tool shares, unshares or adds a collaborator, or makes a private note
+  shared. When the person wants to share, `propose_share` drafts it and returns a link; nothing is
+  shared until they approve it in the browser. Tell them that.
+
 ## Linked projects: the local mirror
 
 A folder is linked when it contains `.anywhere/.link.json`. The pages are ordinary files in
