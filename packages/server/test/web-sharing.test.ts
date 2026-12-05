@@ -512,6 +512,8 @@ describe("deleting what is shared (R3)", () => {
     expect(res.status).toBe(302);
     const mail = mailTo("sam@example.com").at(-1)!;
     expect(mail.subject).toContain("Ethan deleted Acme idea");
+    expect(mail.text).toContain("Its shared pages were deleted with it. Your own projects are not affected.");
+    expect(mail.text).not.toContain("Nothing of yours was lost");
     expect((await listEvents(t.db, w.member.id)).map((e) => e.kind)).toContain("project_unshared");
   });
 
@@ -525,6 +527,49 @@ describe("deleting what is shared (R3)", () => {
     expect(mail.subject).toContain("Acme idea");
     expect(mail.text).toContain("deleted their account");
     expect((await listEvents(t.db, w.member.id)).map((e) => e.kind)).toContain("project_unshared");
+  });
+});
+
+describe("deleting an account that shares", () => {
+  it("the confirmation lists what is shared, and everyone on the other side is told", async () => {
+    const w = await world();
+    await w.svc.shareProjects(w.owner.id, ["acme"], w.member.id);
+    await w.svc.putPage(w.member.id, "acme", "sams.md", "Sam's own note\n", 0, null, { for: "me" });
+    // Sam shares a project of his own with Ethan.
+    await w.svc.createProject(w.member.id, { name: "Beta plan", slug: "beta" });
+    await w.svc.shareProjects(w.member.id, ["beta"], w.owner.id);
+
+    const page = await get("/account", w.ownerCookie);
+    const zone = page.text.slice(page.text.indexOf("Delete account"));
+    expect(zone).toContain("Acme idea");
+    expect(zone).toContain("Sam loses access");
+    expect(zone).toContain("Beta plan");
+    expect(zone).toContain("shared by Sam");
+    // Nobody else's account page lists anything.
+    const lee = await addUser(t, "lee@example.com");
+    expect((await get("/account", lee.cookie)).text).not.toContain("loses access");
+
+    const before = mailTo("sam@example.com").length;
+    const res = await post("/account/delete", { _csrf: csrfFrom(page.text), email: "me@example.com" }, w.ownerCookie);
+    expect(res.status).toBe(200);
+    const mails = mailTo("sam@example.com").slice(before);
+
+    // The project Ethan owned: gone, and Sam's private note on it was saved (R1, through the route).
+    const gone = mails.find((m) => m.subject.includes("Acme idea"))!;
+    expect(gone.text).toContain("deleted their account");
+    expect(gone.text).not.toContain("Nothing of yours was lost");
+    expect(gone.text).toContain("Its shared pages were deleted with it");
+    const rescued = (await w.svc.listProjects(w.member.id)).find((p) => p.name.startsWith("Acme idea"))!;
+    expect((await w.svc.getPage(w.member.id, rescued.slug, "sams.md")).content).toBe("Sam's own note\n");
+
+    // The project Ethan was a member of: Sam is told he left, as with any leave.
+    const left = mails.find((m) => m.subject === "Ethan left Beta plan")!;
+    expect(left).toBeDefined();
+    expect(left.text).toContain("deleted their account");
+    expect(left.text).toContain("Nothing of yours was lost");
+    const events = await listEvents(t.db, w.member.id);
+    expect(events.some((e) => e.kind === "project_unshared" && e.detail === "Ethan left Beta plan")).toBe(true);
+    expect((await w.svc.listProjects(w.member.id)).find((p) => p.slug === "beta")?.sharing).toBeNull();
   });
 });
 

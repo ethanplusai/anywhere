@@ -234,7 +234,7 @@ describe("sharing projects", () => {
     await privateNote("acme", owner.id, member.id, "me/thoughts.md", ["keep me\n"]);
 
     const affected = await svc.prepareAccountDeletion(owner.id);
-    expect(affected).toMatchObject([{ memberId: member.id, projectName: "Acme" }]);
+    expect(affected).toMatchObject({ members: [{ memberId: member.id, projectName: "Acme" }], left: [] });
     await deleteUser(t.db, owner.id);
 
     const mine = await svc.listProjects(member.id);

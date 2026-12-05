@@ -80,6 +80,12 @@ export interface RescuedMember {
   rescued: string | null;
 }
 
+/** A shared project someone left by deleting their account: its owner is told, as with any leave. */
+export interface LeftProject {
+  ownerId: string;
+  projectName: string;
+}
+
 /** What can be set on a project after it is made, and on create besides name and slug. */
 export interface ProjectDetails {
   name?: unknown;
@@ -1646,10 +1652,10 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     /**
      * Called before an account is deleted. Members of the person's shared projects keep their private
      * notes, moved into projects of their own; they are returned so they can be told. Projects the
-     * person was a member of record that they left.
+     * person was a member of record that they left, and are returned so their owners can be told.
      */
-    async prepareAccountDeletion(userId: string): Promise<RescuedMember[]> {
-      if (!sharingOn) return [];
+    async prepareAccountDeletion(userId: string): Promise<{ members: RescuedMember[]; left: LeftProject[] }> {
+      if (!sharingOn) return { members: [], left: [] };
       return db.transaction(async (tx) => {
         const owned = await tx.query<ProjectRow>(
           `SELECT ${P_COLS} FROM projects p
@@ -1666,7 +1672,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         );
         // Their own private notes go with the account.
         for (const project of joined) await endMembership(tx, project, userId, "left", { rescue: false });
-        return out;
+        return { members: out, left: joined.map((p) => ({ ownerId: p.user_id, projectName: p.name })) };
       });
     },
   };

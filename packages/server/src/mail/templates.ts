@@ -226,12 +226,20 @@ export function sharedWithYouEmail(brand: Brand, to: string, ownerName: string, 
 }
 
 /** The person lost access to something, or a collaborator left: one plain notice. */
-export function accessEndedEmail(brand: Brand, to: string, subject: string, lines: string[]): Mail {
+/**
+ * Access to a shared project ended. `deleted` when the project itself is gone (its owner deleted it
+ * or their account): its shared pages went with it, so the footer cannot say nothing was lost.
+ */
+export function accessEndedEmail(brand: Brand, to: string, subject: string, lines: string[], opts: { deleted?: boolean } = {}): Mail {
   return render(brand, to, subject, "access-ended", {
     preheader: lines[0] ?? subject,
     heading: subject,
     paragraphs: lines,
     button: { label: "Open your projects", url: `${brand.appUrl}/projects` },
-    after: ["Nothing of yours was lost: your own pages and private notes stay yours."],
+    after: [
+      opts.deleted
+        ? "Its shared pages were deleted with it. Your own projects are not affected."
+        : "Nothing of yours was lost: your own pages and private notes stay yours.",
+    ],
   });
 }

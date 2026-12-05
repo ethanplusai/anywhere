@@ -8,7 +8,7 @@ import { listGrants, revokeAllGrants, revokeGrant } from "../oauth/grants.js";
 import { deletedEmail, problemReport } from "../mail/templates.js";
 import { AppError } from "../service/errors.js";
 import { cleanName } from "../service/names.js";
-import { notify, sendQuietly, tellMembersDeleted } from "./notify.js";
+import { notify, sendQuietly, tellMembersDeleted, tellOwnersLeft } from "./notify.js";
 import { meterClass, usageBanner } from "./limits.js";
 import { ago, appBadge, bytes, dateLabel, flash, icon, mark, type Flash, type Html } from "./render.js";
 import { clearSessionCookie, csrfOk, safeNext, type WebEnv } from "./session.js";
@@ -111,6 +111,10 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     const name = config.sharing ? (nameValue ?? (await getDisplayName(db, user.id))) : "";
     const pct = Math.min(100, Math.round((usage.bytes / Math.max(usage.limits.maxBytesPerUser, 1)) * 100));
     const banner = usageBanner(usage);
+    // Deleting the account ends every share: the confirmation names who loses access to what.
+    const shared = config.sharing && !deps.local ? (await service.listProjects(user.id)).filter((p) => p.sharing) : [];
+    const owned = shared.filter((p) => p.sharing!.role === "owner");
+    const joined = shared.filter((p) => p.sharing!.role === "member");
     return settingsPage(
       c,
       h.view,
@@ -207,6 +211,14 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
             <form method="post" action="/account/delete" class="stack">
               ${h.csrfField(c)}
               <p>Everything goes, for you and every connected agent. Download any project you want to keep first.</p>
+              ${owned.length
+                ? html`<div><p>You share these projects. They are deleted too, and the other person is told. Their private notes on them are saved for them.</p>
+                    <ul>${owned.map((p) => html`<li><strong>${p.name}</strong>: ${cleanName(p.sharing!.otherName)} loses access</li>`)}</ul></div>`
+                : ""}
+              ${joined.length
+                ? html`<div><p>You leave these projects shared with you, and their owners are told. Your changes to them stay.</p>
+                    <ul>${joined.map((p) => html`<li><strong>${cleanName(p.name, 200)}</strong>, shared by ${cleanName(p.sharing!.otherName)}</li>`)}</ul></div>`
+                : ""}
               <div class="field"><label for="del-email">Type your email to confirm</label><input id="del-email" type="email" name="email" autocomplete="off" required /></div>
               <p class="hint">If you have not confirmed it is you in the last ten minutes, we ask you to first.</p>
               <div class="form-actions"><button type="submit" class="btn-solid-danger">Delete my account</button></div>
@@ -386,10 +398,12 @@ export function registerAccountRoutes(app: Hono<WebEnv>, deps: Deps, h: Helpers)
     if (stale) return stale;
     // Members of this person's shared projects keep their private notes, moved into projects of their own.
     const ownerName = await nameOrEmail(db, user.id);
-    const members = await service.prepareAccountDeletion(user.id);
+    // Owners of projects shared with them are told they left.
+    const { members, left } = await service.prepareAccountDeletion(user.id);
     await deleteUser(db, user.id);
     await sendQuietly(deps, deletedEmail(deps.brand, user.email));
     await tellMembersDeleted(deps, ownerName, members, "account");
+    await tellOwnersLeft(deps, ownerName, left);
     clearSessionCookie(c, config);
     c.set("user", null);
     return h.view(

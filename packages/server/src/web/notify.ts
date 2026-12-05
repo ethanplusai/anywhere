@@ -6,7 +6,7 @@ import { clientIp } from "../http.js";
 import type { Mail } from "../mail/mailer.js";
 import { accessEndedEmail, securityEmail } from "../mail/templates.js";
 import { cleanName } from "../service/names.js";
-import type { RescuedMember } from "../service/projects.js";
+import type { LeftProject, RescuedMember } from "../service/projects.js";
 
 /** The browser and network a request came from, coarse enough to show the owner and no more. */
 export function placeOf(c: Context, deps: Deps): RequestPlace {
@@ -94,6 +94,28 @@ export async function tellMembersDeleted(deps: Deps, ownerName: string, members:
     const project = cleanName(m.projectName, 200);
     const subject = how === "project" ? `${owner} deleted ${project}` : `${project} is gone: ${owner} deleted their account`;
     const first = how === "project" ? `${owner} deleted ${project}, which they had shared with you. You no longer have access to it.` : `${owner} deleted their account, and with it ${project}, which they had shared with you.`;
-    await tell(deps, m.memberId, "project_unshared", subject, accessEndedEmail(deps.brand, who.email, subject, [first, ...(await rescuedLine(deps, m.memberId, m.rescued))]));
+    await tell(
+      deps,
+      m.memberId,
+      "project_unshared",
+      subject,
+      accessEndedEmail(deps.brand, who.email, subject, [first, ...(await rescuedLine(deps, m.memberId, m.rescued))], { deleted: true }),
+    );
+  }
+}
+
+/**
+ * Tells the owner of each project a person was a member of that they left by deleting their
+ * account: the same notice as an ordinary leave. `memberName` is read before the account goes.
+ */
+export async function tellOwnersLeft(deps: Deps, memberName: string, left: LeftProject[]): Promise<void> {
+  const member = cleanName(memberName);
+  for (const l of left) {
+    const owner = await personOf(deps, l.ownerId);
+    if (!owner) continue;
+    const project = cleanName(l.projectName, 200);
+    const subject = `${member} left ${project}`;
+    const line = `${member} deleted their account, so they and their agents no longer have access to ${project}. Their changes to it stay.`;
+    await tell(deps, owner.id, "project_unshared", subject, accessEndedEmail(deps.brand, owner.email, subject, [line]));
   }
 }
