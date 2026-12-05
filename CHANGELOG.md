@@ -2,7 +2,7 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased: sharing]
+## [Unreleased]
 
 ### Added
 
@@ -25,16 +25,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   move several projects to a group at once.
 - A test calls every project route and tool as the owner, a member, a former member and a stranger,
   and fails if a new project route is not in its table.
-
-### Fixed
-
-- In the browser, an action only the owner of a shared project can take answers "Only the owner
-  can do that" (403) instead of a server error.
-
-## [Unreleased]
-
-### Added
-
+- `anywr push` says who each write is for on a shared project (`me/` paths for the person, the rest
+  shared) and never sends `for` otherwise, and private notes in a folder (`me/topics/x.md`) sync.
 - The MCP endpoint also speaks MCP revision 2026-07-28 (`server/discover`, the protocol version in
   each request's `_meta`, `resultType` and cache hints on results), beside the older revisions,
   which are unchanged.
@@ -64,12 +56,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- Migration 012 renames every existing page under `me/` to `me-notes/` (adding `-2`, `-3` and so
+  on when that path is taken), on every server, whether sharing is on or off. From then on a `me/`
+  path is always a private note. The pages keep their history.
 - The Skills extension (`skills/list`) carries Always skills only; `list_skills` and `get_skill`
   reach Library skills too.
 - Browser forms that save a skill take skills larger than 64 KB.
 
 ### Fixed
 
+- In the browser, an action only the owner of a shared project can take answers "Only the owner
+  can do that" (403) instead of a server error.
 - The server reports version 0.2.0, plus the release a build names in `ANYWHERE_RELEASE` (for
   example its commit), so apps that keep a server's tool list see a new version with every release
   and fetch the tools again. The Docker image takes it as a build argument.

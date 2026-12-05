@@ -254,7 +254,12 @@ exists, no record), **deleted** (record exists, no file). Remote state: **unchan
 equals record), **changed**, **new** (no record), **deleted** (record exists, server has no page).
 
 Files the CLI ignores entirely: `.link.json`, anything ending `.remote.md`, anything that is not a
-valid page path.
+valid page path. A private note (`me/` and then a page path, such as `me/topics/x.md`) is a valid
+page path.
+
+On a project whose `sharing` is set, every write and delete `anywr push` sends says who it is for:
+`for: "me"` for a `me/` path, `for: "shared"` for any other. When `sharing` is null or absent (a
+server with sharing off), `for` is never sent.
 
 `anywr pull`, per page:
 
