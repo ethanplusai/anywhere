@@ -5,7 +5,7 @@ import { loadLayout } from "../src/content/layout.js";
 import { newId } from "../src/auth/crypto.js";
 import { deleteUser, setDisplayName, type User } from "../src/auth/users.js";
 import { AppError } from "../src/service/errors.js";
-import { addUser, makeTestApp, type TestApp } from "./helpers.js";
+import { addUser, makeTestApp, spyDb, type TestApp } from "./helpers.js";
 
 let t: TestApp;
 afterEach(async () => t?.close());
@@ -62,6 +62,20 @@ async function privateNote(projectSlug: string, ownerId: string, userId: string,
 }
 
 describe("sharing projects", () => {
+  it("locks the chosen projects in id order, whatever order they were asked for in", async () => {
+    const { owner, member } = await setup();
+    const spy = spyDb(t.db);
+    const svc = createService(spy.db, loadLayout(), t.config.limits, { sharing: true });
+    for (const name of ["Alpha", "Beta", "Gamma"]) await svc.createProject(owner.id, { name });
+    spy.statements.length = 0;
+    const shared = await svc.shareProjects(owner.id, ["gamma", "alpha", "beta"], member.id);
+    expect(shared.map((p) => p.slug).sort()).toEqual(["alpha", "beta", "gamma"]);
+    // The first lock taken on projects covers all of them, in id order: two shares at once cannot
+    // each hold a project the other is waiting for.
+    const locks = spy.statements.filter((q) => /FROM projects/.test(q) && /FOR UPDATE/.test(q));
+    expect(locks[0]).toMatch(/slug = ANY\(\$2::text\[\]\) ORDER BY id FOR UPDATE/);
+  });
+
   it("the owner shares a project and the member sees it in their list labelled shared by the owner", async () => {
     const { svc, owner, member } = await setup();
     await svc.createProject(owner.id, { name: "Acme idea", group: "Work" });

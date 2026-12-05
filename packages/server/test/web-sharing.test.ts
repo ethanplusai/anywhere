@@ -128,6 +128,23 @@ describe("collaborators", () => {
     expect(after).toContain("nobody@example.com");
   });
 
+  it("a request reaching an existing account is a security event there, and the requester sees the same either way", async () => {
+    const w = await world(false);
+    const has = await addUser(t, "has@example.com");
+    const token = await csrf("/collaborators", w.ownerCookie);
+    const a = await post("/collaborators/request", { _csrf: token, email: "Has@Example.com" }, w.ownerCookie);
+    const b = await post("/collaborators/request", { _csrf: token, email: "nobody@example.com" }, w.ownerCookie);
+    expect([a.status, a.location, a.text]).toEqual([b.status, b.location, b.text]);
+    const events = await listEvents(t.db, has.user.id);
+    expect(events.map((e) => [e.kind, e.detail])).toEqual([["collaborator_requested", "Ethan (me@example.com) asked to be your collaborator"]]);
+    expect(events[0]!.device).toBe("");
+    expect(events[0]!.ip).toBe("");
+    // Nothing is recorded for the requester, and nothing for an address without an account.
+    expect((await listEvents(t.db, w.owner.id)).map((e) => e.kind)).not.toContain("collaborator_requested");
+    expect((await t.db.query("SELECT 1 FROM security_events WHERE kind = 'collaborator_requested'")).length).toBe(1);
+    expect((await get("/account/security", has.cookie)).text).toContain("Ethan (me@example.com) asked to be your collaborator");
+  });
+
   it("requests are rate limited per account", async () => {
     const w = await world(false);
     const token = await csrf("/collaborators", w.ownerCookie);
@@ -346,6 +363,31 @@ describe("share drafts", () => {
     const old = await drafts.create(w.owner.id, ["beta"], w.member.id, null);
     await t.db.query("UPDATE share_drafts SET expires_at = now() - interval '1 minute' WHERE id = $1", [old.id]);
     expect((await get(`/shares/${old.id}`, w.ownerCookie)).status).toBe(404);
+  });
+
+  it("approving announces only the projects newly shared, and nothing when all already were", async () => {
+    const w = await world();
+    await w.svc.createProject(w.owner.id, { name: "Beta", slug: "beta" });
+    await w.svc.shareProjects(w.owner.id, ["acme"], w.member.id);
+    const drafts = createShareDraftsService(t.db);
+    const draft = await drafts.create(w.owner.id, ["acme", "beta"], w.member.id, null);
+    const before = mailTo("sam@example.com").length;
+    const page = await get(`/shares/${draft.id}`, w.ownerCookie);
+    expect((await post(`/shares/${draft.id}/approve`, { _csrf: csrfFrom(page.text) }, w.ownerCookie)).status).toBe(302);
+    const mails = mailTo("sam@example.com").slice(before);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.text).toContain("Beta");
+    expect(mails[0]!.text).not.toContain("Acme idea");
+    const shared = (await listEvents(t.db, w.member.id)).filter((e) => e.kind === "project_shared").map((e) => e.detail);
+    expect(shared).toEqual(["Ethan shared Beta with you"]);
+
+    // Everything in it already shared: nothing to announce.
+    const again = await drafts.create(w.owner.id, ["acme", "beta"], w.member.id, null);
+    const page2 = await get(`/shares/${again.id}`, w.ownerCookie);
+    expect((await post(`/shares/${again.id}/approve`, { _csrf: csrfFrom(page2.text) }, w.ownerCookie)).status).toBe(302);
+    expect(mailTo("sam@example.com").slice(before)).toHaveLength(1);
+    expect((await listEvents(t.db, w.member.id)).filter((e) => e.kind === "project_shared")).toHaveLength(1);
+    expect((await listEvents(t.db, w.owner.id)).filter((e) => e.kind === "project_shared")).toHaveLength(1);
   });
 
   it("approval re-checks: a removed collaborator or a project shared since leaves the draft pending and shares nothing", async () => {

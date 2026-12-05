@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { html } from "hono/html";
+import { recordEventForEmail } from "../auth/events.js";
 import { getDisplayName } from "../auth/users.js";
 import type { Deps } from "../deps.js";
 import { accessEndedEmail, collaboratorAcceptedEmail, collaboratorRequestEmail, sharedWithYouEmail } from "../mail/templates.js";
@@ -263,6 +264,9 @@ export function registerCollaboratorRoutes(app: Hono<WebEnv>, deps: Deps, h: Vie
     if (!already) {
       const from = (await personOf(deps, me.id))!;
       await sendQuietly(deps, collaboratorRequestEmail(deps.brand, sent.toEmail, from.name, from.email, sent.existingUserId !== null));
+      // On their security page too, when the address has an account. The same statement runs either
+      // way, so this adds nothing that tells the two apart.
+      await recordEventForEmail(db, sent.toEmail, "collaborator_requested", `${from.name} (${from.email}) asked to be your collaborator`);
     }
     return c.redirect("/collaborators?done=requested", 302);
   });
@@ -467,8 +471,12 @@ export function registerCollaboratorRoutes(app: Hono<WebEnv>, deps: Deps, h: Vie
   /** Statuses a refused share is shown with; anything else is a server error. */
   const shownStatus = (err: AppError): Status | null => ([403, 404, 409, 422] as const).find((s) => s === err.status) ?? null;
 
-  /** After a share: the sharer's own event, and an event and email for the other person. */
+  /**
+   * After a share: the sharer's own event, and an event and email for the other person. `projects`
+   * are the ones newly shared; when there are none, nothing changed and nobody is told.
+   */
   async function announceShare(c: C, otherId: string, projects: Project[]) {
+    if (!projects.length) return;
     const me = c.get("user")!;
     const [mine, other] = [await personOf(deps, me.id), await personOf(deps, otherId)];
     if (!mine || !other) return;

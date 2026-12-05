@@ -1551,7 +1551,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     /**
      * Shares the owner's projects with one collaborator, all or none. Each project can have one
      * member for now. The member gets the project under its own slug, or `<slug>-2` and so on when
-     * they already use that slug.
+     * they already use that slug. Returns the projects newly shared: one already shared with this
+     * person is left as it is and not returned, so nobody is told about it twice.
      */
     async shareProjects(ownerId: string, slugs: string[], collaboratorId: string, opts: { keepPrivate?: Record<string, string[]> } = {}): Promise<Project[]> {
       if (!sharingOn) throw sharingOff();
@@ -1568,8 +1569,12 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         const pair = await tx.query("SELECT 1 FROM collaborators WHERE user_a = $1 AND user_b = $2 FOR SHARE", [x, y]);
         if (!pair[0]) throw notCollaborator();
         const otherName = await nameOrEmail(tx, collaboratorId);
+        // Lock the chosen projects in id order, the order account deletion locks them in too, so two
+        // shares (or a share and a deletion) at once cannot each hold a project the other waits for.
+        const wanted = [...new Set(slugs)].sort();
+        await tx.query("SELECT id FROM projects WHERE user_id = $1 AND slug = ANY($2::text[]) ORDER BY id FOR UPDATE", [ownerId, wanted]);
         const chosen: Access[] = [];
-        for (const slug of [...new Set(slugs)]) {
+        for (const slug of wanted) {
           const access = await resolveProject(tx, ownerId, slug, { lock: true, ownerOnly: true });
           if (access.sharing && access.sharing.otherUserId !== collaboratorId) {
             throw new AppError(409, "already_shared", "A project can be shared with one person for now.", { project: access.viewerSlug });
@@ -1587,6 +1592,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         const out: Project[] = [];
         const sharing: Sharing = { role: "owner", otherUserId: collaboratorId, otherName };
         for (const access of chosen) {
+          // Already shared with this person: nothing changes, so it is not reported as shared now.
           if (!access.sharing) {
             const memberSlug = await freeSlug(tx, collaboratorId, access.row.slug);
             await tx.query(
@@ -1599,8 +1605,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
               ownerId,
               collaboratorId,
             ]);
+            out.push(show(access.row, { sharing }));
           }
-          out.push(show(access.row, { sharing }));
         }
         return out;
       });
