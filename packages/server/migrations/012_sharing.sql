@@ -62,8 +62,11 @@ ALTER TABLE pages ADD COLUMN private_to text REFERENCES users(id) ON DELETE CASC
 ALTER TABLE pages DROP CONSTRAINT pages_project_id_path_key;
 CREATE UNIQUE INDEX pages_project_path_owner ON pages (project_id, path, COALESCE(private_to, ''));
 
--- Who made each revision.
+-- Who made each revision, and their name when they made it, so a change by someone whose account
+-- is later deleted is still theirs (shown as "<name> (account deleted)"), not the owner's. Revisions
+-- from before people were recorded have neither and are the project owner's.
 ALTER TABLE revisions ADD COLUMN user_id text REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE revisions ADD COLUMN person_name text;
 
 -- What happened to a project's sharing, for the notices people see.
 CREATE TABLE project_events (
@@ -73,6 +76,8 @@ CREATE TABLE project_events (
   user_id       text,
   other_user_id text,
   path          text,
+  -- The name of who did it at the time, shown with "(account deleted)" once their account is gone.
+  person_name   text,
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX project_events_project ON project_events (project_id, id);

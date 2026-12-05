@@ -124,6 +124,8 @@ export interface Change {
   kind: "write" | "append" | "delete" | "restore" | "shared" | "unshared" | "left" | "moved_to_shared";
   path: string | null;
   version: number | null;
+  /** Pass as `before` to list the entries after this one. Opaque. */
+  cursor: string;
 }
 /** The other person's changes since the viewer last looked; `since` is null when they never have. */
 export interface SinceLastSeen {
@@ -233,13 +235,48 @@ const SUMMARY_COLS = (t: string) => `(SELECT count(*) FROM pages pg WHERE pg.pro
                   WHERE pg.project_id = ${t}.id AND ${SEEN_BY("pg.", "$1")} ORDER BY r.created_at DESC, r.version DESC LIMIT 1) AS last_actor`;
 /** SQL for a person's name as others see it: their display name, or their email. */
 const NAME_OF = (u: string) => `COALESCE(NULLIF(${u}.display_name, ''), ${u}.email)`;
+/**
+ * The one rule for who made a revision or a sharing event. `r` is the table alias, `owner` SQL for
+ * the project owner's id (NULL for events, which always record who did them). Add `join` to the FROM clause; `name` is the person shown: their name now while their
+ * account exists, the name they had when they wrote it plus " (account deleted)" once it does not,
+ * and the owner for revisions from before people were recorded (neither column set). `id` is who
+ * made it, NULL for a deleted account, so to every viewer that is someone else.
+ */
+const AUTHOR = (r: string, owner: string) => {
+  const by = `${r}_by`;
+  return {
+    join: `LEFT JOIN users ${by} ON ${by}.id = ${r}.user_id`,
+    name: `CASE WHEN ${by}.id IS NOT NULL THEN ${NAME_OF(by)}
+                WHEN ${r}.person_name IS NOT NULL THEN ${r}.person_name || ' (account deleted)'
+                ELSE (SELECT ${NAME_OF("o")} FROM users o WHERE o.id = ${owner}) END`,
+    id: `CASE WHEN ${r}.user_id IS NOT NULL THEN ${r}.user_id WHEN ${r}.person_name IS NOT NULL THEN NULL ELSE ${owner} END`,
+  };
+};
+/** SQL for the name stored with a revision at write time, from the writer's id parameter. */
+const NAME_NOW = (id: string) => `(SELECT ${NAME_OF("w")} FROM users w WHERE w.id = ${id})`;
 /** Bytes of each page read for get_project's first lines (audit D3). */
 const HEAD_BYTES = 1024;
 /** Characters of a page ts_headline looks at for a snippet (audit D4). */
 const SNIPPET_SOURCE_CHARS = 20_000;
 /** Changes listed at once, by default and at most. */
 const CHANGES_LIMIT = 50;
-const MAX_CHANGES_LIMIT = 200;
+
+/** A Changes cursor back into the time (to the microsecond) and key of the entry it came from. */
+function readCursor(cursor: unknown): { at: string; key: string } {
+  const bad = () => new AppError(422, "invalid_body", "before must be the cursor of an entry from an earlier list of changes.");
+  if (typeof cursor !== "string" || cursor.length > 200) throw bad();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw bad();
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) throw bad();
+  const [at, key] = parsed as unknown[];
+  if (typeof at !== "string" || !/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d{1,6})?([+-]\d\d(:?\d\d)?|Z)?$/.test(at)) throw bad();
+  if (typeof key !== "string" || !/^(r:[A-Za-z0-9_-]{1,64}:\d{10}|e:\d{20})$/.test(key)) throw bad();
+  return { at, key };
+}
 /** Pages fetched per round trip while streaming an export. */
 export const EXPORT_BATCH = 16;
 
@@ -526,7 +563,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
   ): Promise<string | null> {
     await tx.query("UPDATE project_members SET removed_at = now() WHERE project_id = $1 AND user_id = $2 AND removed_at IS NULL", [project.id, memberId]);
     const [actor, other] = kind === "unshared" ? [project.user_id, memberId] : [memberId, project.user_id];
-    await tx.query("INSERT INTO project_events (project_id, kind, user_id, other_user_id) VALUES ($1, $2, $3, $4)", [project.id, kind, actor, other]);
+    await tx.query(`INSERT INTO project_events (project_id, kind, user_id, other_user_id, person_name) VALUES ($1, $2, $3::text, $4, ${NAME_NOW("$3::text")})`, [project.id, kind, actor, other]);
     return opts.rescue === false ? null : rescueNotes(tx, project, memberId);
   }
 
@@ -720,7 +757,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     }
     const row = rows[0]!;
     await tx.query(
-      "INSERT INTO revisions (page_id, version, content, sha256, size, via, actor, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+      `INSERT INTO revisions (page_id, version, content, sha256, size, via, actor, user_id, person_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text, ${NAME_NOW("$8::text")})`,
       [row.id, version, bytes, row.sha256, row.size, via, actor, who.writer ?? null],
     );
     // Keep the last N revisions of the page (the current version is one of them).
@@ -751,7 +789,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       "WITH d AS (DELETE FROM revisions WHERE page_id = $1 RETURNING size) SELECT COALESCE(sum(size), 0) AS size FROM d",
       [row.id],
     );
-    await tx.query("INSERT INTO revisions (page_id, version, deleted, via, actor, user_id) VALUES ($1, $2, true, 'delete', $3, $4)", [
+    await tx.query(`INSERT INTO revisions (page_id, version, deleted, via, actor, user_id, person_name) VALUES ($1, $2, true, 'delete', $3, $4::text, ${NAME_NOW("$4::text")})`, [
       row.id,
       version,
       actor,
@@ -764,7 +802,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
   /** A live page as it is now, with who made its current version and with which agent: what a conflict hands back. */
   async function current(q: Db, project: ProjectRow, row: PageRow): Promise<Page & { person: string | null; actor: string | null }> {
     const [by] = await q.query<{ person: string | null; actor: string | null }>(
-      `SELECT ${NAME_OF("u")} AS person, r.actor FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+      `SELECT ${AUTHOR("r", "$3").name} AS person, r.actor FROM revisions r ${AUTHOR("r", "$3").join}
         WHERE r.page_id = $1 AND r.version = $2`,
       [row.id, row.version, project.user_id],
     );
@@ -773,35 +811,41 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
   /**
    * A project's changes as the viewer may see them, newest first: page revisions (shared pages and
-   * the viewer's own private notes, never anyone else's) and sharing events. `after` is SQL text for
-   * a timestamp (kept exact to the microsecond); `othersOnly` leaves out the viewer's own changes.
-   * Revisions without a person are the owner's. Standard pages filled in by the server are left out.
+   * the viewer's own private notes, never anyone else's) and sharing events. Each has a unique key
+   * (the revision's page and version, or the event's id), and entries are ordered by time to the
+   * microsecond and then key, so `before` (a cursor from an earlier entry) never skips or repeats
+   * one, even among entries made at the same instant. `after` is SQL text for a timestamp;
+   * `othersOnly` leaves out the viewer's own changes. Standard pages filled in by the server are left out.
    */
   async function changesOf(
     q: Db,
     project: ProjectRow,
     viewerId: string,
-    opts: { limit: number; before?: string | null; after?: string | null; othersOnly?: boolean },
+    opts: { limit: number; before?: { at: string; key: string } | null; after?: string | null; othersOnly?: boolean },
   ): Promise<Change[]> {
-    const rows = await q.query<{ at: Date; person: string | null; actor: string | null; kind: Change["kind"]; path: string | null; version: number | null }>(
-      `SELECT at, person, actor, kind, path, version FROM (
-         SELECT r.created_at AS at, ${NAME_OF("u")} AS person, r.actor,
+    const author = AUTHOR("r", "$3");
+    // An event always names who did it, so there is no owner to fall back on.
+    const event = AUTHOR("e", "NULL::text");
+    const rows = await q.query<{ at: Date; exact: string; key: string; person: string | null; actor: string | null; kind: Change["kind"]; path: string | null; version: number | null }>(
+      `SELECT at, at::text AS exact, key, person, actor, kind, path, version FROM (
+         SELECT r.created_at AS at, ('r:' || r.page_id || ':' || lpad(r.version::text, 10, '0')) COLLATE "C" AS key,
+                ${author.name} AS person, r.actor,
                 CASE WHEN r.deleted OR r.via = 'delete' THEN 'delete' ELSE r.via END AS kind, p.path, r.version
            FROM revisions r JOIN pages p ON p.id = r.page_id
-           LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+           ${author.join}
           WHERE p.project_id = $1 AND ${SEEN_BY("p.", "$2")} AND (r.actor IS NULL OR r.actor <> 'anywhere')
             AND ($4::timestamptz IS NULL OR r.created_at > $4::timestamptz)
-            AND ($5::timestamptz IS NULL OR r.created_at < $5::timestamptz)
-            AND (NOT $6::boolean OR COALESCE(r.user_id, $3) <> $2)
+            AND (NOT $5::boolean OR ${author.id} IS DISTINCT FROM $2)
          UNION ALL
-         SELECT e.created_at, ${NAME_OF("u")}, NULL::text, e.kind, e.path, NULL::integer
-           FROM project_events e LEFT JOIN users u ON u.id = e.user_id
+         SELECT e.created_at, ('e:' || lpad(e.id::text, 20, '0')) COLLATE "C", ${event.name}, NULL::text, e.kind, e.path, NULL::integer
+           FROM project_events e ${event.join}
           WHERE e.project_id = $1
             AND ($4::timestamptz IS NULL OR e.created_at > $4::timestamptz)
-            AND ($5::timestamptz IS NULL OR e.created_at < $5::timestamptz)
-            AND (NOT $6::boolean OR e.user_id IS DISTINCT FROM $2)
-       ) c ORDER BY at DESC, version DESC NULLS LAST LIMIT $7`,
-      [project.id, viewerId, project.user_id, opts.after ?? null, opts.before ?? null, opts.othersOnly === true, opts.limit],
+            AND (NOT $5::boolean OR e.user_id IS DISTINCT FROM $2)
+       ) c
+       WHERE $6::timestamptz IS NULL OR at < $6::timestamptz OR (at = $6::timestamptz AND key < $7::text COLLATE "C")
+       ORDER BY at DESC, key DESC LIMIT $8`,
+      [project.id, viewerId, project.user_id, opts.after ?? null, opts.othersOnly === true, opts.before?.at ?? null, opts.before?.key ?? "", opts.limit],
     );
     return rows.map((r) => ({
       at: new Date(r.at).toISOString(),
@@ -810,6 +854,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       kind: r.kind,
       path: r.path,
       version: r.version === null ? null : Number(r.version),
+      cursor: Buffer.from(JSON.stringify([r.exact, r.key]), "utf8").toString("base64url"),
     }));
   }
 
@@ -1155,18 +1200,13 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
     /**
      * The project's Changes timeline, newest first: every change to a page the viewer can see (never
-     * someone else's private notes) and every sharing event. `before` (a time from an earlier entry)
-     * pages back through it.
+     * someone else's private notes) and every sharing event. `before` (the `cursor` of the last entry
+     * of an earlier list) pages back through it; `limit` is 1 to 50, 50 when not given.
      */
     async listChanges(viewerId: string, slug: string, opts: { limit?: number; before?: string } = {}): Promise<Change[]> {
-      let before: string | null = null;
-      if (opts.before !== undefined) {
-        if (typeof opts.before !== "string" || Number.isNaN(Date.parse(opts.before))) {
-          throw new AppError(422, "invalid_body", "before must be a time, such as 2026-12-05T10:00:00Z.");
-        }
-        before = new Date(opts.before).toISOString();
-      }
-      const limit = Math.min(Math.max(1, Math.floor(Number(opts.limit ?? CHANGES_LIMIT)) || CHANGES_LIMIT), MAX_CHANGES_LIMIT);
+      const before = opts.before === undefined ? null : readCursor(opts.before);
+      const n = opts.limit === undefined ? CHANGES_LIMIT : Math.floor(Number(opts.limit));
+      const limit = Number.isFinite(n) ? Math.min(Math.max(1, n), CHANGES_LIMIT) : CHANGES_LIMIT;
       const access = await resolveProject(db, viewerId, slug);
       return changesOf(db, access.row, viewerId, { limit, before });
     },
@@ -1214,7 +1254,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
         // A deleted shared page at that path keeps its number sequence; its old versions are gone already.
         const moved = await writeVersion(tx, project, shared, target, note.content, "write", actor, { writer: userId });
         await tombstone(tx, project, note, actor, userId);
-        await tx.query("INSERT INTO project_events (project_id, kind, user_id, path) VALUES ($1, 'moved_to_shared', $2, $3)", [
+        await tx.query(`INSERT INTO project_events (project_id, kind, user_id, path, person_name) VALUES ($1, 'moved_to_shared', $2::text, $3, ${NAME_NOW("$2::text")})`, [
           project.id,
           userId,
           target,
@@ -1282,8 +1322,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const row = await findPageRow(db, project.id, path, userId);
       if (!row) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; size: number | null; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
-        `SELECT r.version, r.size, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
-           FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $2)
+        `SELECT r.version, r.size, r.via, ${AUTHOR("r", "$2").name} AS person, r.actor, r.deleted, r.created_at
+           FROM revisions r ${AUTHOR("r", "$2").join}
           WHERE r.page_id = $1 ORDER BY r.version DESC`,
         [row.id, project.user_id],
       );
@@ -1311,8 +1351,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const row = await findPageRow(db, project.id, path, userId);
       if (!row || !Number.isSafeInteger(version)) throw notFoundPage(slug, path);
       const rows = await db.query<{ version: number; content: Buffer | null; size: number | null; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
-        `SELECT r.version, r.content, r.size, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
-           FROM revisions r LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+        `SELECT r.version, r.content, r.size, r.via, ${AUTHOR("r", "$3").name} AS person, r.actor, r.deleted, r.created_at
+           FROM revisions r ${AUTHOR("r", "$3").join}
           WHERE r.page_id = $1 AND r.version <= $2 ORDER BY r.version DESC LIMIT 2`,
         [row.id, version, project.user_id],
       );
@@ -1351,9 +1391,9 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       const pages: Partial<Record<StandardPath, Page>> = {};
       for (const r of rows) pages[r.path as StandardPath] = page(r);
       const recent = await db.query<{ path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date }>(
-        `SELECT p.path, r.version, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at
+        `SELECT p.path, r.version, r.via, ${AUTHOR("r", "$3").name} AS person, r.actor, r.deleted, r.created_at
            FROM revisions r JOIN pages p ON p.id = r.page_id
-           LEFT JOIN users u ON u.id = COALESCE(r.user_id, $3)
+           ${AUTHOR("r", "$3").join}
           WHERE p.project_id = $1 AND (r.actor IS NULL OR r.actor <> 'anywhere') AND ${SEEN_BY("p.", "$2")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT 6`,
         [project.id, userId, project.user_id],
@@ -1384,17 +1424,17 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
     /** The latest changes across all of a person's projects, newest first. */
     async recentActivity(userId: string, limit = 20): Promise<Activity[]> {
-      const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at,
+      const ownSql = `SELECT pr.slug AS project, pr.name, p.path, r.version, r.via, ${AUTHOR("r", "pr.user_id").name} AS person, r.actor, r.deleted, r.created_at,
                 (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
-           LEFT JOIN users u ON u.id = COALESCE(r.user_id, pr.user_id)
+           ${AUTHOR("r", "pr.user_id").join}
           WHERE pr.user_id = $1 AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
       const sharedSql = `SELECT CASE WHEN pr.user_id = $1 THEN pr.slug ELSE m.slug END AS project, pr.name, p.path, r.version, r.via,
-                ${NAME_OF("u")} AS person, r.actor, r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
+                ${AUTHOR("r", "pr.user_id").name} AS person, r.actor, r.deleted, r.created_at, (p.deleted_at IS NULL) AS live
            FROM revisions r JOIN pages p ON p.id = r.page_id JOIN projects pr ON pr.id = p.project_id
            LEFT JOIN project_members m ON m.project_id = pr.id AND m.user_id = $1 AND m.removed_at IS NULL
-           LEFT JOIN users u ON u.id = COALESCE(r.user_id, pr.user_id)
+           ${AUTHOR("r", "pr.user_id").join}
           WHERE (pr.user_id = $1 OR m.user_id IS NOT NULL) AND ${SEEN_BY("p.", "$1")}
           ORDER BY r.created_at DESC, r.version DESC LIMIT $2`;
       const rows = await db.query<{ project: string; name: string; path: string; version: number; via: string; person: string | null; actor: string | null; deleted: boolean; created_at: Date; live: boolean }>(
@@ -1475,7 +1515,7 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
                ON CONFLICT (project_id, user_id) DO UPDATE SET slug = EXCLUDED.slug, added_at = now(), removed_at = NULL`,
               [access.row.id, collaboratorId, memberSlug],
             );
-            await tx.query("INSERT INTO project_events (project_id, kind, user_id, other_user_id) VALUES ($1, 'shared', $2, $3)", [
+            await tx.query(`INSERT INTO project_events (project_id, kind, user_id, other_user_id, person_name) VALUES ($1, 'shared', $2::text, $3, ${NAME_NOW("$2::text")})`, [
               access.row.id,
               ownerId,
               collaboratorId,

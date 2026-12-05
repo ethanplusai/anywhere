@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createService, type Service } from "../src/service/projects.js";
 import { createCollaboratorsService } from "../src/service/collaborators.js";
 import { loadLayout } from "../src/content/layout.js";
-import { setDisplayName, type User } from "../src/auth/users.js";
+import { deleteUser, setDisplayName, type User } from "../src/auth/users.js";
 import { AppError } from "../src/service/errors.js";
 import { addUser, BASE, csrfFrom, makeTestApp, type TestApp } from "./helpers.js";
 
@@ -59,7 +59,7 @@ describe("who changed what", () => {
     expect(activity).toMatchObject({ path: "plan.md", version: 2, person: "Sam", actor: "app:ChatGPT" });
 
     // Revisions from before people were recorded are the owner's.
-    await t.db.query("UPDATE revisions SET user_id = NULL");
+    await t.db.query("UPDATE revisions SET user_id = NULL, person_name = NULL");
     expect((await svc.listRevisions(member.id, "acme", "plan.md"))[0]).toMatchObject({ person: "Ethan", actor: "app:ChatGPT" });
   });
 
@@ -178,7 +178,7 @@ describe("who changed what", () => {
     // A limit and a cursor page through it.
     const two = await svc.listChanges(member.id, "acme", { limit: 2 });
     expect(two).toEqual(forMember.slice(0, 2));
-    const older = await svc.listChanges(member.id, "acme", { before: forMember[4]!.at });
+    const older = await svc.listChanges(member.id, "acme", { before: forMember[4]!.cursor });
     expect(older[0]).toEqual(forMember[5]);
     expect((await failure(svc.listChanges(member.id, "acme", { before: "not a time" }))).code).toBe("invalid_body");
 
@@ -226,6 +226,74 @@ describe("who changed what", () => {
     expect((await svc.sinceLastSeen(member.id, "acme")).changes.map((c) => `${c.person} ${c.kind} ${c.path}`)).toEqual([
       "Ethan write ideas.md",
     ]);
+  });
+
+  it("a deleted member's changes stay theirs, marked account deleted, never the owner's", async () => {
+    const { svc, owner, member } = await setup();
+    await svc.markSeen(owner.id, "acme");
+    await tick();
+    await svc.putPage(member.id, "acme", "plan.md", "# Plan\n\nSam's plan\n", 1, "app:ChatGPT", SHARED);
+    await svc.putPage(member.id, "acme", "topics/gone.md", "x\n", 0, "app:ChatGPT", SHARED);
+    await svc.deletePage(member.id, "acme", "topics/gone.md", 1, "app:ChatGPT", SHARED);
+    await svc.prepareAccountDeletion(member.id);
+    await deleteUser(t.db, member.id);
+
+    const gone = "Sam (account deleted)";
+    expect((await svc.listRevisions(owner.id, "acme", "plan.md")).map((r) => r.person)).toEqual([gone, "Ethan"]);
+    expect((await svc.getRevision(owner.id, "acme", "plan.md", 2)).revision.person).toBe(gone);
+    const changes = await svc.listChanges(owner.id, "acme");
+    expect(changes.find((c) => c.kind === "left")?.person).toBe(gone);
+    expect(changes.filter((c) => c.version !== null).slice(0, 2).map((c) => `${c.person} ${c.kind} ${c.path}`)).toEqual([
+      `${gone} delete topics/gone.md`,
+      `${gone} write plan.md`,
+    ]);
+    expect((await svc.resume(owner.id, "acme")).recent[0]).toMatchObject({ path: "topics/gone.md", person: gone });
+    expect((await svc.recentActivity(owner.id)).find((a) => a.path === "plan.md")?.person).toBe(gone);
+    // Still someone else's change to the owner, so it is news to them.
+    expect((await svc.sinceLastSeen(owner.id, "acme")).changes.filter((c) => c.path).map((c) => `${c.person} ${c.kind} ${c.path}`)).toEqual([
+      `${gone} delete topics/gone.md`,
+      `${gone} write plan.md`,
+    ]);
+    const err = await failure(svc.putPage(owner.id, "acme", "plan.md", "mine\n", 1));
+    expect((err.extra as { current: { person: string } }).current.person).toBe(gone);
+  });
+
+  it("paging through Changes sees every entry once, even among entries made at the same instant", async () => {
+    const { svc, owner, member } = await setup();
+    // Each of these is one transaction, so its entries share one time: creating a project writes
+    // every standard page at once, and a move writes the page, deletes the note and records the event.
+    await svc.putPage(member.id, "acme", "idea.md", "moves\n", 0, "web", ME);
+    await svc.movePrivateToShared(member.id, "acme", "me/idea.md", "web");
+    await svc.createProject(owner.id, { name: "Other", slug: "other" });
+    for (const [slug, viewer] of [["acme", member.id], ["other", owner.id]] as const) {
+      const all = await svc.listChanges(viewer, slug);
+      expect(all.length).toBeGreaterThan(3);
+      expect(new Set(all.map((c) => c.at)).size).toBeLessThan(all.length);
+      for (const size of [1, 2]) {
+        const seen: string[] = [];
+        let before: string | undefined;
+        for (;;) {
+          const page = await svc.listChanges(viewer, slug, { limit: size, ...(before ? { before } : {}) });
+          seen.push(...page.map((c) => c.cursor));
+          if (page.length < size) break;
+          before = page[page.length - 1]!.cursor;
+        }
+        expect(seen).toEqual(all.map((c) => c.cursor));
+      }
+    }
+  });
+
+  it("limit is 1 to 50", async () => {
+    const { svc, member } = await setup();
+    expect(await svc.listChanges(member.id, "acme", { limit: 0 })).toHaveLength(1);
+    expect(await svc.listChanges(member.id, "acme", { limit: -5 })).toHaveLength(1);
+    expect(await svc.listChanges(member.id, "acme", { limit: 3 })).toHaveLength(3);
+    for (let i = 0; i < 45; i++) await svc.putPage(member.id, "acme", `topics/p${i}.md`, `${i}\n`, 0, null, SHARED);
+    expect(await svc.listChanges(member.id, "acme", { limit: 500 })).toHaveLength(50);
+    expect(await svc.listChanges(member.id, "acme")).toHaveLength(50);
+    for (const bad of ["not a cursor", Buffer.from(JSON.stringify(["2026-12-05", "x"])).toString("base64url")]) {
+      expect((await failure(svc.listChanges(member.id, "acme", { before: bad }))).code).toBe("invalid_body");
+    }
   });
 
   it("a conflict names who got there first", async () => {

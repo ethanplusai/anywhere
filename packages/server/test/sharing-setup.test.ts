@@ -34,7 +34,8 @@ describe("migration 012", () => {
     expect(await columns(db, "project_members")).toEqual(["added_at", "project_id", "removed_at", "slug", "user_id"]);
     expect(await columns(db, "pages")).toContain("private_to");
     expect(await columns(db, "revisions")).toContain("user_id");
-    expect(await columns(db, "project_events")).toEqual(["created_at", "id", "kind", "other_user_id", "path", "project_id", "user_id"]);
+    expect(await columns(db, "revisions")).toContain("person_name");
+    expect(await columns(db, "project_events")).toEqual(["created_at", "id", "kind", "other_user_id", "path", "person_name", "project_id", "user_id"]);
     expect(await columns(db, "project_views")).toEqual(["project_id", "seen_at", "user_id"]);
     expect(await columns(db, "share_drafts")).toEqual(["actor", "collaborator_id", "created_at", "expires_at", "id", "owner_id", "project_ids", "status"]);
   });
