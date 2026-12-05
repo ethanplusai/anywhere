@@ -35,6 +35,27 @@ CREATE TABLE project_members (
 );
 CREATE UNIQUE INDEX project_members_slug ON project_members (user_id, slug) WHERE removed_at IS NULL;
 
+-- From here on a page path under me/ is always someone's private note. Pages already there were
+-- ordinary pages, so they move to me-notes/ first, keeping their history (revisions follow the page
+-- id). A path already taken gets -2, -3 and so on before .md. Before 012 a path has at most two
+-- segments, so a me/ page is me/<name>.md; trying one more number than the project has pages always
+-- finds a free one. Numbered names cannot equal another renamed page's own name, which is excluded.
+WITH moving AS (
+  SELECT id, project_id, substr(path, 4, length(path) - 6) AS stem FROM pages WHERE path LIKE 'me/%'
+), candidates AS (
+  SELECT m.id, n.n,
+         'me-notes/' || CASE WHEN n.n = 1 THEN m.stem ELSE left(m.stem, 63 - length('-' || n.n)) || '-' || n.n END || '.md' AS path
+    FROM moving m
+   CROSS JOIN LATERAL generate_series(1, (SELECT count(*) + 1 FROM pages p WHERE p.project_id = m.project_id)::int) AS n(n)
+), free AS (
+  SELECT DISTINCT ON (c.id) c.id, c.path
+    FROM candidates c JOIN moving m ON m.id = c.id
+   WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.project_id = m.project_id AND p.path = c.path)
+     AND NOT EXISTS (SELECT 1 FROM moving o WHERE o.project_id = m.project_id AND o.id <> m.id AND 'me-notes/' || o.stem || '.md' = c.path)
+   ORDER BY c.id, c.n
+)
+UPDATE pages SET path = free.path FROM free WHERE pages.id = free.id;
+
 -- A private page belongs to one person: only they can see it. Two people can each have the same
 -- private path in one project, so the path is unique per owner, not per project.
 ALTER TABLE pages ADD COLUMN private_to text REFERENCES users(id) ON DELETE CASCADE;

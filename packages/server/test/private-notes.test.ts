@@ -269,6 +269,29 @@ describe("private notes", () => {
     await storageIsRight(owner, member);
   });
 
+  it("a private note path is me/ once: me/me/ is refused by write, move and so never reaches a rescue", async () => {
+    const { svc, owner, member } = await setup();
+    for (const opts of [{ for: "me" as const }, { for: "shared" as const }]) {
+      expect((await failure(svc.putPage(member.id, "acme", "me/me/x.md", "x\n", 0, null, opts))).code).toBe("invalid_path");
+    }
+    expect((await failure(svc.putPage(member.id, "acme", "me/x.md", "x\n", 0, null, { for: "shared" }))).code).toBe("invalid_path");
+    expect((await failure(svc.getPage(member.id, "acme", "me/me/x.md"))).code).toBe("invalid_path");
+    expect((await failure(svc.movePrivateToShared(member.id, "acme", "me/me/x.md"))).code).toBe("invalid_path");
+    // me/x.md with for: "me" is the note x.md, never me/me/x.md.
+    expect((await svc.putPage(member.id, "acme", "me/x.md", "x\n", 0, null, { for: "me" })).path).toBe("me/x.md");
+    await svc.putPage(member.id, "acme", "topics/y.md", "y\n", 0, null, { for: "me" });
+    // Moving gives a shared path that is never under me/.
+    expect((await svc.movePrivateToShared(member.id, "acme", "me/x.md")).path).toBe("x.md");
+
+    const { rescued } = await svc.unshare(owner.id, "acme");
+    const pages = (await svc.getProject(member.id, rescued!)).pages.map((p) => p.path);
+    expect(pages).toContain("topics/y.md");
+    expect(pages.filter((p) => p.startsWith("me/"))).toEqual([]);
+    const shared = await t.db.query("SELECT path FROM pages WHERE private_to IS NULL AND path LIKE 'me/%'");
+    expect(shared).toEqual([]);
+    await storageIsRight(owner, member);
+  });
+
   it("history pruning gives private bytes back to the note's author", async () => {
     const { svc, owner, member } = await setup({ ANYWHERE_REVISIONS_KEPT: "2" });
     let v = 0;
@@ -302,7 +325,12 @@ describe("private notes", () => {
     expect((await failure(off.putPage(t.user.id, "solo", "topics/b.md", "x\n", 0, null, { for: "me" }))).code).toBe("invalid_body");
     expect((await failure(off.putPage(t.user.id, "solo", "topics/b.md", "x\n", 0, null, { for: "shared" }))).code).toBe("invalid_body");
     // A me/ page is an ordinary page with sharing off, as it always was, and three segments are still refused.
-    expect((await off.putPage(t.user.id, "solo", "me/x.md", "plain\n", 0)).path).toBe("me/x.md");
+    const mePage = await off.putPage(t.user.id, "solo", "me/x.md", "plain\n", 0);
+    expect(mePage.path).toBe("me/x.md");
+    expect(mePage).not.toHaveProperty("private");
+    expect((await off.getPage(t.user.id, "solo", "me/x.md")).content).toBe("plain\n");
+    // Stored as the owner's own note, so it stays theirs if sharing is turned on later.
+    expect(await t.db.query("SELECT private_to FROM pages WHERE path = 'me/x.md'")).toEqual([{ private_to: t.user.id }]);
     expect((await failure(off.putPage(t.user.id, "solo", "me/topics/x.md", "x\n", 0))).code).toBe("invalid_path");
     await storageIsRight(t.user);
   });

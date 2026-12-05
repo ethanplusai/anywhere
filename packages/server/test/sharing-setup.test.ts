@@ -3,6 +3,12 @@ import { loadConfig } from "../src/config.js";
 import { createUser, getDisplayName, nameOrEmail, setDisplayName } from "../src/auth/users.js";
 import { newId } from "../src/auth/crypto.js";
 import type { Db } from "../src/db/db.js";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { pgliteDb } from "../src/db/db.js";
+import { migrate } from "../src/db/migrate.js";
 import { freshDb } from "./helpers.js";
 
 describe("sharing setting", () => {
@@ -50,6 +56,57 @@ describe("migration 012", () => {
     await page("plan.md", null);
     await expect(page("plan.md", null)).rejects.toThrow();
     await expect(page("me/plan.md", a.id)).rejects.toThrow();
+  });
+});
+
+describe("migration 012 and pages already under me/", () => {
+  it("renames shared me/ pages to me-notes/, numbering around paths already taken", async () => {
+    // Migrate to 011 from a copy of the earlier files, add pages, then run the real folder for 012.
+    const real = fileURLToPath(new URL("../migrations/", import.meta.url));
+    const early = mkdtempSync(join(tmpdir(), "anywhere-migrations-"));
+    for (const f of readdirSync(real).filter((f) => f.endsWith(".sql") && f < "012")) copyFileSync(join(real, f), join(early, f));
+    const db = await pgliteDb();
+    try {
+      await migrate(db, early + "/");
+      const user = await createUser(db, "a@example.com");
+      const pid = newId();
+      const other = newId();
+      await db.query("INSERT INTO projects (id, user_id, slug, name) VALUES ($1, $2, 'p', 'P'), ($3, $2, 'q', 'Q')", [pid, user.id, other]);
+      const page = async (project: string, path: string): Promise<string> => {
+        const id = newId();
+        await db.query(
+          `INSERT INTO pages (id, project_id, path, content, search_text, search, version, sha256, size)
+           VALUES ($1, $2, $3, 'x'::bytea, 'x', to_tsvector('x'), 1, 'x', 1)`,
+          [id, project, path],
+        );
+        await db.query("INSERT INTO revisions (page_id, version, content, sha256, size, via) VALUES ($1, 1, 'x'::bytea, 'x', 1, 'write')", [id]);
+        return id;
+      };
+      const x = await page(pid, "me/x.md");
+      await page(pid, "me-notes/x.md");
+      const y = await page(pid, "me/y.md");
+      await page(pid, "me-notes/y.md");
+      await page(pid, "me-notes/y-2.md");
+      const z = await page(pid, "me/z.md");
+      const elsewhere = await page(other, "me/x.md");
+      await page(pid, "plan.md");
+
+      expect(await migrate(db, real)).toEqual(["012_sharing.sql"]);
+      const paths = await db.query<{ id: string; path: string }>("SELECT id, path FROM pages ORDER BY project_id, path");
+      const byId = new Map(paths.map((r) => [r.id, r.path]));
+      expect([byId.get(x), byId.get(y), byId.get(z), byId.get(elsewhere)]).toEqual([
+        "me-notes/x-2.md",
+        "me-notes/y-3.md",
+        "me-notes/z.md",
+        "me-notes/x.md",
+      ]);
+      expect(paths.filter((r) => r.path.startsWith("me/"))).toEqual([]);
+      // History stays with the page.
+      expect(await db.query("SELECT 1 FROM revisions WHERE page_id = $1", [x])).toHaveLength(1);
+    } finally {
+      await db.close();
+      rmSync(early, { recursive: true, force: true });
+    }
   });
 });
 

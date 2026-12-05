@@ -554,13 +554,12 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
 
   /**
    * The page at a path as the viewer sees it: a shared page, or their own private note, never
-   * someone else's. A `me/` path is only ever a private note once sharing is on; a shared page with
-   * a `me/` path can only predate sharing, and is still found when the viewer has no note there.
+   * someone else's. A `me/` path is always a private note and no other path ever is (migration 012
+   * moved older `me/` pages to `me-notes/`), so at most one row matches.
    */
   async function findPageRow(q: Db, projectId: string, path: string, viewerId: string): Promise<PageRow | undefined> {
     const rows = await q.query<PageRow>(
-      `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND path = $2 AND ${SEEN_BY("", "$3")}
-        ORDER BY (private_to IS NULL) LIMIT 1`,
+      `SELECT ${PAGE_COLS} FROM pages WHERE project_id = $1 AND path = $2 AND ${SEEN_BY("", "$3")}`,
       [projectId, path, viewerId],
     );
     return rows[0];
@@ -582,14 +581,16 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
    * Where a write goes: the stored path and whose private note it is (null for a shared page).
    * On a shared project the writer must say who it is for, and nothing is written until they do.
    * On an unshared one a `me/` path is the writer's private note and any other path is shared, as
-   * before. With sharing off there is no `for` at all. Restore (Task 5) uses this too.
+   * before. With sharing off there is no `for` at all, and a `me/` page (an ordinary page as far as
+   * its owner can tell) is stored as the owner's note, so no shared page is ever under `me/`.
+   * Restore (Task 5) uses this too.
    */
   function audience(access: Access, viewerId: string, path: string, opts: WriteOptions | undefined): { path: string; privateTo: string | null } {
     const wanted: unknown = opts?.for;
     if (!sharingOn) {
       if (wanted !== undefined) throw new AppError(422, "invalid_body", 'Unknown option "for".');
       assertPath(path);
-      return { path, privateTo: null };
+      return { path, privateTo: isPrivatePath(path) ? viewerId : null };
     }
     if (wanted !== undefined && wanted !== "shared" && wanted !== "me") {
       throw new AppError(422, "invalid_body", 'for must be "shared" or "me".');
@@ -922,24 +923,22 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
     /**
      * Live pages in path order, fetched a batch at a time by keyset, so an export holds at most
      * one batch of pages in memory (audit D3). Not a snapshot: a write during a long export may
-     * land on either side of it. A legacy shared `me/` page and the viewer's note at the same path
-     * share a key, so the keyset goes by (path, id).
+     * land on either side of it. Paths are unique among the pages one viewer sees.
      */
     async *iteratePages(userId: string, slug: string, batch = EXPORT_BATCH): AsyncGenerator<Page> {
       const access = await resolveProject(db, userId, slug);
       const project = access.row;
-      let after = ["", ""];
+      let after = "";
       for (;;) {
         const rows = await db.query<PageRow>(
           `SELECT ${PAGE_COLS} FROM pages
-            WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$4")} AND (path, id) > ($2, $3)
-            ORDER BY path, id LIMIT $5`,
-          [project.id, after[0], after[1], userId, batch],
+            WHERE project_id = $1 AND deleted_at IS NULL AND ${SEEN_BY("", "$4")} AND path > $2
+            ORDER BY path LIMIT $3`,
+          [project.id, after, batch, userId],
         );
         for (const r of rows) yield page(r);
         if (rows.length < batch) return;
-        const last = rows[rows.length - 1]!;
-        after = [last.path, last.id];
+        after = rows[rows.length - 1]!.path;
       }
     },
 
@@ -1035,6 +1034,8 @@ export function createService(db: Db, layout: Layout, limits: Limits = DEFAULT_L
       checkPath(path);
       if (!isPrivatePath(path)) throw new AppError(422, "invalid_path", `"${path}" is not a private note. Private notes start with "${PRIVATE_PREFIX}".`);
       const target = path.slice(PRIVATE_PREFIX.length);
+      // checkPath refuses me/me/..., so this cannot happen; a shared page is never under me/.
+      if (isPrivatePath(target)) throw new AppError(422, "invalid_path", `"${path}" is not a valid private note path.`);
       return db.transaction(async (tx) => {
         const access = await resolveProject(tx, userId, slug, { lock: true });
         const project = access.row;
