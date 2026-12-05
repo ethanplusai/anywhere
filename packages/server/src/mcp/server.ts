@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Layout } from "../content/layout.js";
 import { AppError } from "../service/errors.js";
-import { byWho, formatBriefing, sinceSummary } from "./briefing.js";
+import { byWho, formatBriefing, showName, sinceSummary } from "./briefing.js";
 import {
   APP_HTML,
   APP_PANEL,
@@ -191,7 +191,7 @@ function pageHeader(p: { path: string; version: number; size: number; updatedAt:
 }
 
 /** A shared project's pages are labelled with who else sees them; null when it is not shared. */
-const sharedWith = (p: Project | null): string | null => (p?.sharing ? `shared with ${p.sharing.otherName}` : null);
+const sharedWith = (p: Project | null): string | null => (p?.sharing ? `shared with ${showName(p.sharing.otherName)}` : null);
 
 /** A fresh server per request: the endpoint is stateless and every call is bound to one user. */
 export function buildMcpServer(
@@ -259,13 +259,13 @@ export function buildMcpServer(
             pages: p.pages,
             updatedAt: p.updatedAt,
             lastBy: who(p.lastActor),
-            ...(sharedLabel(p) ? { sharing: sharedLabel(p)! } : {}),
+            ...(sharedLabel(p, false) ? { sharing: sharedLabel(p, false)! } : {}),
           })),
           recent: recent.map((r) => ({
             project: r.project,
             projectName: r.projectName,
             path: r.path,
-            who: sharing ? byWho(r.person, r.actor) : who(r.actor),
+            who: sharing ? byWho(r.person, r.actor, false) : who(r.actor),
             action: r.deleted ? "deleted" : r.via === "append" ? "added to" : "wrote",
             at: r.createdAt,
           })),
@@ -306,7 +306,8 @@ export function buildMcpServer(
           url: baseUrl ? `${baseUrl}/projects/${proj.slug}/pages/${page.path}` : null,
         };
         const audience = page.private ? "only you" : sharedWith(proj);
-        if (audience) data.audience = audience;
+        const shown = page.private ? "only you" : proj.sharing ? `shared with ${showName(proj.sharing.otherName, false)}` : null;
+        if (shown) data.audience = shown;
         return {
           content: [
             {
@@ -558,7 +559,8 @@ export function buildMcpServer(
         const skillsLine = await projectSkills(b.project.skillTags);
         await seen(slug);
         return [
-          ...(since ? [since] : []),
+          // Names in it were chosen by the other person, so it is data, like page content.
+          ...(since ? [asData("what changed since you last looked", since)] : []),
           `Briefing for ${b.project.slug}, updated ${b.project.updatedAt}:`,
           asData(`briefing for ${b.project.slug}`, `${projectLabel(b.project)}${b.project.description ? `. ${b.project.description}` : ""}\n\n${excerpt}`),
           "",
@@ -814,7 +816,10 @@ function registerShareTools(
       const where = `${baseUrl}/collaborators`;
       try {
         const wanted = collaborator.trim().toLowerCase();
-        const matches = (await collaborators.list(userId)).filter((c) => c.email.toLowerCase() === wanted || c.name.toLowerCase() === wanted);
+        const all = await collaborators.list(userId);
+        // An exact email wins over display names, which anyone can set to anything.
+        const byEmail = all.filter((c) => c.email.toLowerCase() === wanted);
+        const matches = byEmail.length ? byEmail : all.filter((c) => c.name.toLowerCase() === wanted);
         if (!matches.length) {
           throw new AppError(
             403,
@@ -829,13 +834,14 @@ function registerShareTools(
           }
           throw err;
         });
-        const name = draft.collaboratorName;
+        const name = showName(draft.collaboratorName);
+        const shownName = showName(draft.collaboratorName, false);
         const url = `${baseUrl}/shares/${draft.id}`;
         const data: DraftPanelData = {
           kind: "draft",
-          title: `Share with ${name}?`,
+          title: `Share with ${shownName}?`,
           warning: [
-            `Everything in these projects, all pages and their history, becomes visible to ${name} and every agent they connect. They can write, delete and restore pages.`,
+            `Everything in these projects, all pages and their history, becomes visible to ${shownName} and every agent they connect. They can write, delete and restore pages.`,
             "Nothing is shared yet. Review the draft and approve it in the browser.",
           ],
           listTitle: draft.projects.length === 1 ? "Project" : `${draft.projects.length} projects`,

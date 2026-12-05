@@ -1,5 +1,5 @@
 import type { Briefing } from "../service/projects.js";
-import { actorLabel, byWho, clip, items, section } from "./briefing.js";
+import { actorLabel, byWho, clip, items, section, showName } from "./briefing.js";
 
 /*
  * The in-chat app: Anywhere's own interface, drawn inside the conversation (MCP Apps, extension
@@ -69,10 +69,13 @@ export interface ProjectPanelData {
 
 export const who = actorLabel;
 
-/** "shared with Sam" (the owner's view) or "shared by Ethan" (the member's); null when not shared. */
-export function sharedLabel(p: { sharing?: { role: "owner" | "member"; otherName: string } | null }): string | null {
+/**
+ * 'shared with "Sam"' (the owner's view) or 'shared by "Ethan"' (the member's); null when not
+ * shared. The name is cleaned, and quoted for agents; panels pass `quote: false`.
+ */
+export function sharedLabel(p: { sharing?: { role: "owner" | "member"; otherName: string } | null }, quote = true): string | null {
   if (!p.sharing) return null;
-  return `${p.sharing.role === "owner" ? "shared with" : "shared by"} ${p.sharing.otherName}`;
+  return `${p.sharing.role === "owner" ? "shared with" : "shared by"} ${showName(p.sharing.otherName, quote)}`;
 }
 
 /**
@@ -116,7 +119,7 @@ export function projectPanelData(
       slug: b.project.slug,
       description: b.project.description ?? "",
       url: baseUrl ? `${baseUrl}/projects/${b.project.slug}` : null,
-      ...(sharedLabel(b.project) ? { sharing: sharedLabel(b.project)! } : {}),
+      ...(sharedLabel(b.project, false) ? { sharing: sharedLabel(b.project, false)! } : {}),
     },
     plan: {
       filled,
@@ -131,7 +134,7 @@ export function projectPanelData(
     questions: lines(b.pages["open-questions.md"]?.content ?? "", 4),
     changes: b.recent.slice(0, 5).map((r) => ({
       path: r.path,
-      who: opts.people ? byWho(r.person, r.actor) : actorLabel(r.actor),
+      who: opts.people ? byWho(r.person, r.actor, false) : actorLabel(r.actor),
       action: r.deleted ? "deleted" : r.via === "append" ? "added to" : "wrote",
       at: r.createdAt,
     })),

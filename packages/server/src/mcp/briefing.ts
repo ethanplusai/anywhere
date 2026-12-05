@@ -50,12 +50,38 @@ export function actorLabel(actor: string | null): string {
   return actor;
 }
 
-/** Who made a change, for shared projects: "Sam via ChatGPT", "Sam in the browser", or the person alone. */
-export function byWho(person: string | null, actor: string | null): string {
-  const name = person || "Someone";
+/** Control, bidi and zero-width characters: never let a name another person chose carry them to an agent. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+/**
+ * A name someone else chose (a display name, an app's or a token's name), cleaned of control, bidi
+ * and zero-width characters, with whitespace collapsed and at most 80 characters.
+ */
+export function cleanName(name: string): string {
+  return name.replace(HIDDEN, "").replace(/\s+/g, " ").trim().slice(0, 80) || "someone";
+}
+
+/**
+ * The one way a person's or agent's name reaches an agent: cleaned and in quotation marks, so it
+ * reads as a name and never as the server speaking. `quote: false` is for panels people read.
+ */
+export function showName(name: string, quote = true): string {
+  const clean = cleanName(name);
+  return quote ? `"${clean.replace(/"/g, "'")}"` : clean;
+}
+
+/**
+ * Who made a change, for shared projects: "Sam" via "ChatGPT", "Sam" in the browser, "Sam" via
+ * token "x", or the person alone.
+ */
+export function byWho(person: string | null, actor: string | null, quote = true): string {
+  const name = showName(person || "Someone", quote);
   if (!actor) return name;
   if (actor === "web") return `${name} in the browser`;
-  return `${name} via ${actorLabel(actor)}`;
+  if (actor.startsWith("app:")) return `${name} via ${showName(actor.slice(4) || "Unnamed app", quote)}`;
+  if (actor.startsWith("token:")) return `${name} via token ${showName(actor.slice(6), quote)}`;
+  return `${name} via ${showName(actor, quote)}`;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
