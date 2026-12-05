@@ -94,14 +94,14 @@ export function registerCollaboratorRoutes(app: Hono<WebEnv>, deps: Deps, h: Vie
       c,
       "Collaborators",
       html`<div class="settings-body">
-        <div class="head"><div><h1>Collaborators</h1><p>Collaborators are people you share projects with. First, choose the name they will see.</p></div></div>
+        <div class="head"><div><h1>Collaborators</h1><p>Collaborators are people you share projects with. First, your own name: the one they will see on your edits. You add the person you want to invite by email on the next page.</p></div></div>
         <form method="post" action="/account/name" class="card stack">
           ${h.csrfField(c)}
           <input type="hidden" name="next" value="/collaborators" />
           <div class="field">
             <label for="display-name">What should collaborators call you?</label>
             <input id="display-name" type="text" name="name" maxlength="60" autocomplete="name" required autofocus />
-            <p class="hint">They see it with your email, and so do their agents. You can change it on the account page.</p>
+            <p class="hint">Type your own name, not theirs. They see it with your email, and so do their agents. You can change it on the account page.</p>
           </div>
           <div class="form-actions"><button type="submit">Continue</button></div>
         </form>

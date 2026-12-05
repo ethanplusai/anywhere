@@ -164,4 +164,16 @@ describe("display names", () => {
     await expect(setDisplayName(db, u.id, "   ")).rejects.toMatchObject({ code: "invalid_name" });
     await setDisplayName(db, u.id, "a".repeat(60));
   });
+
+  it("refuse an email address, so nobody saves the person they meant to invite as their own name", async () => {
+    const db = await freshDb();
+    const u = await createUser(db, "sam@example.com");
+    for (const bad of ["lee@example.com", "  Lee <lee@example.com> ", "redes@agency.com.br"]) {
+      await expect(setDisplayName(db, u.id, bad)).rejects.toMatchObject({ code: "invalid_name", status: 422 });
+    }
+    expect(await getDisplayName(db, u.id)).toBe("");
+    // An @ that is not an address is still a name.
+    await setDisplayName(db, u.id, "Sam @ Acme");
+    expect(await getDisplayName(db, u.id)).toBe("Sam @ Acme");
+  });
 });
