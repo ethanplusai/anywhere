@@ -12,15 +12,15 @@ import { addUser, BASE, makeTestApp, type TestApp } from "./helpers.js";
 /*
  * The sharing access audit. One project, "acme", owned by Ethan and shared with Sam. Lee had it
  * shared with him and lost access; Pat never had it. The project has shared pages holding SHARED
- * and Ethan's private note me/secret.md holding SECRET.
+ * and Ethan's private note me/quokka-ledger.md holding SECRET.
  *
  * Every project route the server has (browser, REST API) and every MCP tool that takes a project is
  * called as each of the four, and the outcome is checked against the table below:
  *  - the owner can do everything;
  *  - the member can read and write shared pages, but owner-only actions are refused;
  *  - the stranger gets not found, the ex-member "no longer shared";
- *  - nobody but Ethan ever sees SECRET, and the stranger and the ex-member never see SHARED or the
- *    project's name.
+ *  - nobody but Ethan ever sees SECRET, or even the note's name, unless they named it themselves;
+ *    the stranger and the ex-member never see SHARED or the project's name.
  *
  * The first test fails when a project route or tool exists that the table does not list, so a new
  * one cannot skip the audit.
@@ -38,7 +38,9 @@ const SHARED_TEXT = `${SHARED} ${SHARED_KEY}`;
 const SECRET_TEXT = `${SECRET} ${SECRET_KEY}`;
 const NAME = "Orchid Plan";
 const SLUG = "acme";
-const NOTE = "me/secret.md";
+/** Its name is a word found nowhere else, so any reply that carries it gave the note away. */
+const NOTE_NAME = "quokka-ledger";
+const NOTE = `me/${NOTE_NAME}.md`;
 
 type Viewer = "owner" | "member" | "stranger" | "ex";
 const VIEWERS: Viewer[] = ["owner", "member", "stranger", "ex"];
@@ -67,6 +69,13 @@ interface Ctx {
   viewer: Viewer;
   /** A page's current version, as the owner sees it. */
   version: (path: string) => Promise<number>;
+  /** Set when the viewer's own request named the private note, so a reply may echo it. */
+  named: boolean;
+}
+
+/** Notes whether a request the viewer sends names the owner's private note. */
+function sends(x: Ctx, ...parts: unknown[]): void {
+  if (JSON.stringify(parts).includes(NOTE_NAME)) x.named = true;
 }
 
 interface Probe {
@@ -170,6 +179,7 @@ async function body(res: Response): Promise<string> {
 }
 
 async function web(x: Ctx, method: "GET" | "POST", path: string, form: Record<string, string> = {}): Promise<Reply> {
+  sends(x, path, form);
   const init: RequestInit = { method, headers: { cookie: x.w.cookie[x.viewer] }, redirect: "manual" };
   if (method === "POST") {
     init.headers = { ...init.headers, "content-type": "application/x-www-form-urlencoded", origin: BASE };
@@ -188,6 +198,7 @@ async function web(x: Ctx, method: "GET" | "POST", path: string, form: Record<st
 }
 
 async function api(x: Ctx, method: string, path: string, json?: unknown): Promise<Reply> {
+  sends(x, path, json);
   const res = await x.w.t.api(method, path, json, x.w.token[x.viewer]);
   const text = await body(res);
   if (res.ok) return { outcome: "ok", text };
@@ -217,6 +228,7 @@ async function client(x: Ctx): Promise<Client> {
 }
 
 async function tool(x: Ctx, name: string, args: Record<string, unknown>): Promise<Reply> {
+  sends(x, args);
   const res = (await (await client(x)).callTool({ name, arguments: args })) as { content: { text?: string }[]; isError?: boolean; structuredContent?: unknown };
   const text = `${res.content.map((c) => c.text ?? "").join("\n")}\n${JSON.stringify(res.structuredContent ?? null)}`;
   if (!res.isError) return { outcome: "ok", text };
@@ -400,7 +412,7 @@ const API: Entry[] = [
     route: "POST /api/v1/projects/:slug/pages/*",
     probes: [
       { name: "append shared", run: (x) => api(x, "POST", `/projects/${SLUG}/pages/log.md/append`, { content: `- ${x.viewer} was here`, for: "shared" }) },
-      // As the member, me/secret.md is the member's own note, which does not exist.
+      // As the member, the note path is the member's own note, which does not exist.
       { name: "append private", run: (x) => api(x, "POST", `/projects/${SLUG}/pages/${NOTE}/append`, { content: "- more", for: "me" }), expect: PRIVATE },
     ],
   },
@@ -512,7 +524,7 @@ const TABLE = [...WEB, ...API, ...TOOLS];
 const DEFAULTS: Record<Viewer, Outcome> = { owner: "ok", member: "ok", stranger: "not_found", ex: "not_shared" };
 
 async function runProbe(w: World, viewer: Viewer, entry: Entry, probe: Probe, problems: string[]): Promise<void> {
-  const ctx: Ctx = { w, viewer, version: async (path) => (await w.svc.getPage(w.id.owner, SLUG, path)).version };
+  const ctx: Ctx = { w, viewer, version: async (path) => (await w.svc.getPage(w.id.owner, SLUG, path)).version, named: false };
   const label = `${viewer} ${entry.route} (${probe.name})`;
   let reply: Reply;
   try {
@@ -524,6 +536,7 @@ async function runProbe(w: World, viewer: Viewer, entry: Entry, probe: Probe, pr
   const want = probe.expect?.[viewer] ?? DEFAULTS[viewer];
   if (reply.outcome !== want) problems.push(`${label}: expected ${want}, got ${reply.outcome}: ${reply.text.replace(/\s+/g, " ").slice(0, 300)}`);
   if (viewer !== "owner" && reply.text.includes(SECRET)) problems.push(`${label}: LEAK of the owner's private note`);
+  if (viewer !== "owner" && !ctx.named && reply.text.includes(NOTE_NAME)) problems.push(`${label}: LEAK of the owner's private note's name`);
   if ((viewer === "stranger" || viewer === "ex") && (reply.text.includes(SHARED) || reply.text.includes(NAME))) {
     problems.push(`${label}: LEAK of the shared project`);
   }
@@ -543,7 +556,7 @@ describe("sharing access audit", () => {
       "audit table routes the server no longer has",
     ).toEqual([]);
 
-    const ctx: Ctx = { w, viewer: "owner", version: async () => 0 };
+    const ctx: Ctx = { w, viewer: "owner", version: async () => 0, named: false };
     const { tools } = await (await client(ctx)).listTools();
     const names = tools.map((x) => x.name);
     const takesProject = tools.filter((x) => Object.keys((x.inputSchema.properties ?? {}) as object).some((k) => k === "project" || k === "projects")).map((x) => x.name);
