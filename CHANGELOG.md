@@ -2,6 +2,35 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased: sharing]
+
+### Added
+
+- Optional sharing, for servers used by more than one person, turned on with
+  `ANYWHERE_SHARING=on` (off by default, never in local mode). People add each other as
+  collaborators and share a project with one collaborator, in the browser and after a recent
+  sign-in. Agents can only draft a share (`propose_share`) for the person to approve.
+- On a shared project, the owner can do everything; the other person can read, write, delete and
+  restore shared pages and export what they see. Renaming, regrouping, deleting, sharing and
+  unsharing are the owner's: others get `403 owner_only`. Someone who left or was removed gets
+  `404 not_shared` ("This project is no longer shared with you.").
+- Private notes: pages under `me/` that only their author sees, everywhere (pages, history,
+  Changes, search, export, briefings and panels).
+- Every page write on a shared project names its audience with `for: "shared"` or `for: "me"`
+  (`?for=` on `DELETE`); without it nothing is written and the answer is `422 choose_audience`.
+- Every revision records the person as well as the agent, and a `409 version_conflict` names them
+  in `current.person` and `current.actor`. Each project has a Changes timeline, and the project page
+  shows what the other person changed since you last looked.
+- The projects list groups projects, with "Shared with me" as its own section, and the owner can
+  move several projects to a group at once.
+- A test calls every project route and tool as the owner, a member, a former member and a stranger,
+  and fails if a new project route is not in its table.
+
+### Fixed
+
+- In the browser, an action only the owner of a shared project can take answers "Only the owner
+  can do that" (403) instead of a server error.
+
 ## [Unreleased]
 
 ### Added

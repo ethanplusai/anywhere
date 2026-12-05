@@ -119,6 +119,7 @@ export function webRoutes(deps: Deps): Hono<WebEnv> {
     if (err instanceof AppError && (err.status === 404 || err.status === 422)) {
       return statusPage(c as C, 404, "Not found", err.message);
     }
+    if (err instanceof AppError && err.code === "owner_only") return statusPage(c as C, 403, "Only the owner can do that", err.message);
     console.error("web error:", err);
     return statusPage(c as C, 500, "Something went wrong", "The server hit an error and did not finish. Nothing was changed. Try again in a moment.");
   });

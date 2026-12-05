@@ -19,6 +19,8 @@ type Project = {
   repos: string[];       // its code repositories, each "host/owner/name" in lowercase
   skillTags: string[];   // skill tags it uses: Library skills with any of them load where it is open
   updatedAt: string;     // ISO 8601, latest change to the project, its details or any page
+  // Only on a server with sharing on (see "Shared projects"); absent otherwise.
+  sharing?: { role: "owner" | "member"; otherUserId: string; otherName: string } | null;
 };
 
 type PageMeta = {
@@ -27,6 +29,7 @@ type PageMeta = {
   sha256: string;        // hex digest of the UTF-8 content
   size: number;          // bytes
   updatedAt: string;
+  private?: boolean;     // only with sharing on: true for the caller's own private note (me/...)
 };
 
 type Page = PageMeta & { content: string };
@@ -44,14 +47,14 @@ Maximum page size 256 KiB.
 | `GET /me` | | `{ user: { id, email } }` | 401 |
 | `GET /projects?repo=<remote>` | | `{ projects: Project[] }`, only those listing that repository when `repo` is given | 401, 422 |
 | `POST /projects` | `{ name, slug?, description?, group?, status?, repos? }` | `{ project: Project, pages: PageMeta[] }` (standard pages created) | 409 `slug_taken`, 422 |
-| `PATCH /projects/:slug` | any of `{ name, description, group, status, repos, skillTags }` | `{ project: Project }` | 404, 422 |
+| `PATCH /projects/:slug` | any of `{ name, description, group, status, repos, skillTags }` | `{ project: Project }` | 403 `owner_only`, 404, 422 |
 | `GET /projects/:slug` | | `{ project: Project, pages: PageMeta[] }` | 404 |
 | `GET /projects/:slug/pages/*path` | | `{ page: Page }` | 404 |
 | `PUT /projects/:slug/pages/*path` | `{ content, baseVersion, for? }` | `{ page: PageMeta }` | 409 `version_conflict`, 422 |
 | `POST /projects/:slug/pages/*path/append` | `{ content, for? }` | `{ page: PageMeta }` | 404, 422 |
 | `DELETE /projects/:slug/pages/*path?baseVersion=N&for=` | | `{ deleted: true }` | 409 `version_conflict`, 422 `standard_page` |
 | `GET /projects/:slug/export` | | `application/zip` of all pages | 404, 422 `too_large` |
-| `DELETE /projects/:slug?confirm=<slug>` | | `{ deleted: true }` | 404, 422 `invalid_body` |
+| `DELETE /projects/:slug?confirm=<slug>` | | `{ deleted: true }` | 403 `owner_only`, 404, 422 `invalid_body` |
 
 ### Skills and the main agent file
 
@@ -98,9 +101,29 @@ It never conflicts.
 
 ### Shared projects (optional)
 
-A server run with `ANYWHERE_SHARING=on` lets a person share a project with one other person. On
-such a server, each page write says who it is for with `for`: in the JSON body of `PUT` and
-`POST .../append`, and as a query parameter on `DELETE`.
+Sharing is an optional feature for servers used by more than one person. It is off by default, and
+turned on by starting the server with `ANYWHERE_SHARING=on`. Local mode (`ANYWHERE_LOCAL=1`) never
+has it. With it off, nothing in this section exists: no `sharing` or `private` fields, no `for`, no
+sharing error codes.
+
+With it on, a person can share a project with one other person they have added as a collaborator in
+the browser. Sharing, unsharing and leaving happen only in the browser; the API has no endpoint for
+them.
+
+- `GET /projects` lists the person's own projects and the projects shared with them. Each carries
+  `sharing`: `null` when nobody else is on it, otherwise the caller's `role` and the other person's
+  id and display name. A member sees the project under their own slug for it, which may differ
+  from the owner's.
+- The owner can do everything. A member can read, write, delete and restore shared pages, keep
+  private notes, and export what they can see. Only the owner can change the project's details,
+  delete it or share it: a member gets `403 owner_only` ("Only <owner's name> can do that.").
+- A person who was removed from a project, or left it, gets `404 not_shared` ("This project is no
+  longer shared with you.") on every request about it. Anyone else gets the usual `404 not_found`.
+- Private notes are pages under `me/`. Each person's notes are their own: nobody else can read,
+  list, search, export or change them, by any path or version number.
+
+Each page write says who it is for with `for`: in the JSON body of `PUT` and `POST .../append`, and
+as a query parameter on `DELETE` (`?baseVersion=3&for=shared`).
 
 - `for: "shared"` writes the page everyone on the project sees. A path starting with `me/` is
   refused (`422 invalid_path`).
@@ -113,9 +136,19 @@ such a server, each page write says who it is for with `for`: in the JSON body o
 On a server without sharing, `for` does not exist: a request that sends it is refused with
 `422 invalid_body`.
 
+On a shared project a `409 version_conflict` also says who wrote the current version:
+`current.person` (their display name, or their email) and `current.actor` (the agent they used). See
+Writing above.
+
+The history of a project (who changed which page, and when sharing started or ended) is shown on the
+project's Changes page in the browser, 50 entries at a time with an "Older changes" link
+(`?before=<cursor>`). The API has no endpoint for it.
+
 ## Status codes
 
-`401` missing or bad token. `404` unknown project or page (also used for another user's project).
+`401` missing or bad token. `403 owner_only`, with sharing on: only the project's owner can do
+that. `404` unknown project or page (also used for another user's project); with sharing on,
+`404 not_shared` for a project that is no longer shared with the caller.
 `409` as above. `422` validation, with `code` one of `invalid_path`, `invalid_slug`, `too_large`,
 `standard_page`, `invalid_body`, `quota_exceeded`, `contains_secret`, and with sharing on
 `choose_audience`. `429` rate limited, with `Retry-After`; also sent

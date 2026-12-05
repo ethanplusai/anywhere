@@ -62,6 +62,7 @@ Every limit has a safe default; set a variable only to change it. Invalid values
 | `ANYWHERE_DB_STATEMENT_TIMEOUT_MS` | `15000` | Statements running longer are cancelled. |
 | `ANYWHERE_DB_IDLE_TX_TIMEOUT_MS` | `10000` | Transactions idle this long are ended by Postgres. |
 | `ANYWHERE_LOCAL` | `0` | `1` runs local mode: one person on their own computer, loopback only, no accounts (see `src/local.ts`). `pnpm local` sets it. In local mode the quotas below (projects, pages per project, storage and export size) have no limit unless you set one. |
+| `ANYWHERE_SHARING` | off | `on` lets people share a project with one collaborator, for a server used by more than one person (see the root README and `docs/api.md`). Local mode never has it. |
 | `ANYWHERE_HOME` | `~/.anywhere` | Local mode's folder for its database and token files. |
 | `ANYWHERE_HOST` | `0.0.0.0` (`127.0.0.1` in local mode) | Address to listen on. Local mode accepts loopback addresses only. |
 | `ANYWHERE_SIGNUPS` | `open` | `open`: anyone can create an account. `approved`: only emails on the early-access list (approve one with `node packages/server/scripts/approve-email.mjs you@example.com`). `closed`: nobody. |
