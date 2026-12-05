@@ -13,7 +13,8 @@ export type ErrorCode =
   | "forbidden"
   | "quota_exceeded"
   | "contains_secret"
-  | "invalid_skill";
+  | "invalid_skill"
+  | "invalid_name";
 
 /** An error the HTTP API, MCP tools and web pages all know how to present. */
 export class AppError extends Error {

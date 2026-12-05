@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { createUser, getDisplayName, nameOrEmail, setDisplayName } from "../src/auth/users.js";
+import { newId } from "../src/auth/crypto.js";
+import type { Db } from "../src/db/db.js";
+import { freshDb } from "./helpers.js";
+
+describe("sharing setting", () => {
+  it("is off by default, on with ANYWHERE_SHARING=on, and always off in local mode", () => {
+    const base = {};
+    expect(loadConfig({ ...base }).sharing).toBe(false);
+    expect(loadConfig({ ...base, ANYWHERE_SHARING: "on" }).sharing).toBe(true);
+    expect(loadConfig({ ...base, ANYWHERE_LOCAL: "1", ANYWHERE_SHARING: "on" }).sharing).toBe(false);
+  });
+});
+
+async function columns(db: Db, table: string): Promise<string[]> {
+  const rows = await db.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name = $1", [table]);
+  return rows.map((r) => r.column_name).sort();
+}
+
+describe("migration 012", () => {
+  it("creates the sharing tables", async () => {
+    const db = await freshDb();
+    expect(await columns(db, "users")).toContain("display_name");
+    expect(await columns(db, "collaborator_requests")).toEqual(["created_at", "expires_at", "from_user", "id", "status", "to_email"]);
+    expect(await columns(db, "collaborators")).toEqual(["created_at", "user_a", "user_b"]);
+    expect(await columns(db, "project_members")).toEqual(["added_at", "project_id", "removed_at", "slug", "user_id"]);
+    expect(await columns(db, "pages")).toContain("private_to");
+    expect(await columns(db, "revisions")).toContain("user_id");
+    expect(await columns(db, "project_events")).toEqual(["created_at", "id", "kind", "other_user_id", "path", "project_id", "user_id"]);
+    expect(await columns(db, "project_views")).toEqual(["project_id", "seen_at", "user_id"]);
+    expect(await columns(db, "share_drafts")).toEqual(["actor", "collaborator_id", "created_at", "expires_at", "id", "owner_id", "project_ids", "status"]);
+  });
+
+  it("lets two people each have a private me/plan.md in one project", async () => {
+    const db = await freshDb();
+    const a = await createUser(db, "a@example.com");
+    const b = await createUser(db, "b@example.com");
+    const pid = newId();
+    await db.query("INSERT INTO projects (id, user_id, slug, name) VALUES ($1, $2, 'p', 'P')", [pid, a.id]);
+    const page = (path: string, privateTo: string | null) =>
+      db.query(
+        `INSERT INTO pages (id, project_id, path, content, search_text, search, version, sha256, size, private_to)
+         VALUES ($1, $2, $3, ''::bytea, '', to_tsvector(''), 1, 'x', 0, $4)`,
+        [newId(), pid, path, privateTo],
+      );
+    await page("me/plan.md", a.id);
+    await page("me/plan.md", b.id);
+    await page("plan.md", null);
+    await expect(page("plan.md", null)).rejects.toThrow();
+    await expect(page("me/plan.md", a.id)).rejects.toThrow();
+  });
+});
+
+describe("display names", () => {
+  it("are trimmed, limited and refuse control characters", async () => {
+    const db = await freshDb();
+    const u = await createUser(db, "sam@example.com");
+    expect(await getDisplayName(db, u.id)).toBe("");
+    expect(await nameOrEmail(db, u.id)).toBe("sam@example.com");
+    await setDisplayName(db, u.id, "  Sam  ");
+    expect(await getDisplayName(db, u.id)).toBe("Sam");
+    expect(await nameOrEmail(db, u.id)).toBe("Sam");
+    await expect(setDisplayName(db, u.id, "a".repeat(61))).rejects.toMatchObject({ code: "invalid_name", status: 422 });
+    await expect(setDisplayName(db, u.id, "a\u0007")).rejects.toMatchObject({ code: "invalid_name" });
+    await expect(setDisplayName(db, u.id, "   ")).rejects.toMatchObject({ code: "invalid_name" });
+    await setDisplayName(db, u.id, "a".repeat(60));
+  });
+});

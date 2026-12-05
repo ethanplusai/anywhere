@@ -87,3 +87,24 @@ export async function unlinkGithub(db: Db, userId: string): Promise<void> {
 export async function deleteUser(db: Db, userId: string): Promise<void> {
   await db.query("DELETE FROM users WHERE id = $1", [userId]);
 }
+
+/** What a collaborator sees instead of an email: 1 to 60 characters, no control characters. */
+export async function setDisplayName(db: Db, userId: string, name: string): Promise<void> {
+  name = name.trim();
+  if (!name || [...name].length > 60 || [...name].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) {
+    throw new AppError(422, "invalid_name", "Use 1 to 60 characters for your name, with no control characters.");
+  }
+  await db.query("UPDATE users SET display_name = $2 WHERE id = $1", [userId, name]);
+}
+
+/** The person's display name, or an empty string when they have not set one. */
+export async function getDisplayName(db: Db, userId: string): Promise<string> {
+  const rows = await db.query<{ display_name: string }>("SELECT display_name FROM users WHERE id = $1", [userId]);
+  return rows[0]?.display_name ?? "";
+}
+
+/** The display name, or the email when there is none. */
+export async function nameOrEmail(db: Db, userId: string): Promise<string> {
+  const rows = await db.query<{ display_name: string; email: string }>("SELECT display_name, email FROM users WHERE id = $1", [userId]);
+  return rows[0] ? rows[0].display_name || rows[0].email : "";
+}
