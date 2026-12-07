@@ -18,14 +18,14 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.5.17",
+    "@electric-sql/pglite": "^0.6.1",
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@simplewebauthn/server": "14.1.0",
     "fflate": "^0.8.3",
-    "hono": "^4.13.20",
-    "marked": "^18.2.1",
-    "nodemailer": "10.6.1",
+    "hono": "^4.13.23",
+    "marked": "^18.4.0",
+    "nodemailer": "10.6.3",
     "pg": "^8.23.1",
     "sanitize-html": "^2.18.2",
     "zod": "^4.6.7"
@@ -36,10 +36,10 @@
     "@types/nodemailer": "8.0.2",
     "@types/pg": "^8.23.1",
     "@types/sanitize-html": "^2.16.2",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.73.0",
-    "vitest": "^5.1.1"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   },
   "types": "dist/index.d.ts",
   "exports": {
