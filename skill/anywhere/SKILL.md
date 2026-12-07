@@ -1,6 +1,6 @@
 ---
 name: anywhere
-description: Shared project context that every agent a person uses can read and write (Claude chat, Claude Code, ChatGPT, Codex). Use when the user says "add this to anywhere", "check anywhere", "save this to anywhere", "what did we decide", "what do we know about <project>", "pick up where we left off", "set up anywhere", or asks to save decisions, plans, context or next steps so other agents can see them; at the start of work in any folder that has a `.anywhere/` directory; and before a long step in work that has a plan in Anywhere.
+description: Shared project context that every agent a person uses can read and write (Claude chat, Claude Code, ChatGPT, Codex). Use when the user says "add this to anywhere", "check anywhere", "save this to anywhere", "what did we decide", "what do we know about <project>", "pick up where we left off", "set up anywhere", or asks to save decisions, plans, context or next steps so other agents can see them; when the person shares an idea in passing ("idea:", "what if", "btw", "we should someday"), makes a decision or says what comes next, or types "ideas" to see their list; at the start of work in any folder that has a `.anywhere/` directory; before a long step in work that has a plan in Anywhere; and when you finish a task.
 ---
 
 # Anywhere
@@ -21,6 +21,10 @@ Tuesday. Your own memory is separate and stays as it is; Anywhere is the part sh
   account or provider: call `resume` for the project and start from Next in its plan.
 - The person says "set up Anywhere", or connects it with lots of existing work: follow "Setting up"
   below.
+- The person mentions an idea in passing ("what if we...", "btw, it'd be cool if..."), makes a
+  decision, or says what comes next, without asking you to save it: see "Listening for what to keep".
+- The person types "ideas" or asks to see their ideas: show `ideas.md`.
+- You finish a task in a project that has open ideas: see "Bringing it back".
 
 Do not use it for scratch work, for things only this one conversation needs, or because a task
 happens to be long.
@@ -243,6 +247,49 @@ When work continues in a new session, on another account, or with another agent 
    place. At the end, append a dated line to `log.md`.
 
 If `plan.md` is empty and there is work in progress, fill it in first.
+
+## Listening for what to keep
+
+People rarely say "save this". They say it in passing. When something worth keeping comes up, put it
+on the page it belongs on, at a natural pause rather than after every message:
+
+| They say something like | It goes in |
+|---|---|
+| "Idea:", "what if we", "we should someday", "btw, it'd be cool if" | `ideas.md` |
+| "Let's go with", "we decided", "no, do it this way instead" | `decisions.md`, with the reason |
+| "Not sure yet", "I need to ask Sam" | `open-questions.md` |
+| "Next we'll", "after this", "tomorrow I want to" | `plan.md`, under Next |
+| "Always", "never", "I want it done this way" (about this project) | `rules.md` |
+| "The site's on Vercel", "billing goes through Stripe" | `where.md` |
+
+Use the project for the folder you are in, or the one the person named; if it is unclear, ask.
+Create a new project only when they agree. Tell them in one line which page changed.
+
+### Capturing an idea without breaking focus
+
+Ideas arrive in the middle of other work. Do not stop the current task. Add one dated line to
+`ideas.md` with `append_to_page`: the idea in the person's words, plus a few words of context if it
+is not obvious. Confirm in one short line ("Saved to ideas.") and go straight back to what you were
+doing.
+
+## Bringing it back
+
+- When an idea in `ideas.md` relates to what the person is about to do, mention it naturally: "You
+  had an idea about X. Want to do that too?" Do not list every idea every time.
+- When you finish a task, check `ideas.md`. If an open idea relates to what you just did, suggest it
+  as a next step. If what you built covers an idea, remove it from `ideas.md`, note it in `log.md`,
+  and say so.
+- When the person asks what was decided or where something stands, answer from the pages and name
+  the page. If it is not written down, say so rather than guessing.
+- If they seem to be wrapping up and have open ideas, a one-line reminder is enough.
+
+## Keeping pages tidy
+
+Pages that grow forever stop being read. When one gets long, or the person asks you to clean up:
+move ideas that became real work into `plan.md`, drop ideas they rejected (with a line in
+`log.md`), move settled questions to `decisions.md`, rewrite `overview.md` so its current state is
+true today, and give a subject its own `topics/` page once it outgrows the standard pages. Tell the
+person what you moved or removed; do not quietly delete their notes.
 
 ## Setting up
 
