@@ -26,6 +26,7 @@ describe("skill", () => {
   it("has the frontmatter and the trigger phrases", () => {
     expect(skill).toMatch(/^---\nname: anywhere\ndescription: .+\n---\n/);
     const description = skill.split("\n")[2] ?? "";
+    expect(description).not.toMatch(/[<>]/);
     for (const phrase of ["add this to anywhere", "check anywhere", "what did we decide", ".anywhere/"]) {
       expect(description).toContain(phrase);
     }

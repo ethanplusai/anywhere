@@ -1,6 +1,6 @@
 ---
 name: anywhere
-description: Shared project context that every agent a person uses can read and write (Claude chat, Claude Code, ChatGPT, Codex). Use when the user says "add this to anywhere", "check anywhere", "save this to anywhere", "what did we decide", "what do we know about <project>", "pick up where we left off", "set up anywhere", or asks to save decisions, plans, context or next steps so other agents can see them; when the person shares an idea in passing ("idea:", "what if", "btw", "we should someday"), makes a decision or says what comes next, or types "ideas" to see their list; at the start of work in any folder that has a `.anywhere/` directory; before a long step in work that has a plan in Anywhere; and when you finish a task.
+description: Shared project context that every agent a person uses can read and write (Claude chat, Claude Code, ChatGPT, Codex). Use when the user says "add this to anywhere", "check anywhere", "save this to anywhere", "what did we decide", "what do we know about this project", "pick up where we left off", "set up anywhere", or asks to save decisions, plans, context or next steps so other agents can see them; when the person shares an idea in passing ("idea:", "what if", "btw", "we should someday"), makes a decision or says what comes next, or types "ideas" to see their list; at the start of work in any folder that has a `.anywhere/` directory; before a long step in work that has a plan in Anywhere; and when you finish a task.
 ---
 
 # Anywhere
