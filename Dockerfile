@@ -2,7 +2,7 @@
 # Run with docker-compose.yml (server + Postgres), or alone with DATABASE_URL set.
 
 # Pinned by digest (audit D10). Update with: docker buildx imagetools inspect node:22-slim
-FROM node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS build
+FROM node:23-slim@sha256:86191b94d2a163be41f3dc7fe5e5fcaca8ba2f1be7275d98a06343483c17414a AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -12,7 +12,7 @@ COPY docs/layout.md ./docs/layout.md
 RUN pnpm install --frozen-lockfile --filter @anywhere/server...
 RUN pnpm --filter @anywhere/server build
 
-FROM node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS runtime
+FROM node:23-slim@sha256:86191b94d2a163be41f3dc7fe5e5fcaca8ba2f1be7275d98a06343483c17414a AS runtime
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
 # The release (for example the commit) the image is built from, so MCP clients see a new version:
